@@ -1,0 +1,140 @@
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #17191c);
+  --surface: light-dark(#f3f4f6, #202327);
+  --border: light-dark(#d9dce1, #363a40);
+  --text: light-dark(#1b1e23, #eceef1);
+  --muted: light-dark(#5a616c, #a4abb6);
+  --accent: light-dark(#0b6b57, #5cc9ae);
+
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--background);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 14rem 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  padding: 1.5rem 1rem;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.brand {
+  margin: 0 0 1.5rem;
+  padding: 0 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+nav button {
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+nav button:hover {
+  color: var(--text);
+}
+
+nav button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+nav button[aria-current="page"] {
+  background: var(--background);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+main {
+  max-width: 52rem;
+  padding: 3rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2rem;
+}
+
+h2 {
+  margin: 2.5rem 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+.description {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 1.125rem;
+}
+
+.notice {
+  margin-top: 2rem;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+
+li span {
+  color: var(--muted);
+}
+
+@media (max-width: 40rem) {
+  .layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  nav {
+    flex-flow: row wrap;
+  }
+
+  main {
+    padding: 2rem 1.5rem;
+  }
+
+  li {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
