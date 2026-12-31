@@ -274,6 +274,112 @@ def test_json_that_was_cut_off_is_told_apart(fake: FakeProvider) -> None:
         asyncio.run(llm_service(fake.name, fake).generate_json("Hi", SCHEMA))
 
 
+COMPATIBLE = {"openai_base_url": "https://llm.test/v1"}
+
+
+def json_formats(fake: FakeProvider) -> list[str | None]:
+    bodies = [json.loads(request.content) for request in fake.requests]
+    return [body.get("response_format", {}).get("type") for body in bodies]
+
+
+@pytest.mark.parametrize("status", [400, 422])
+@pytest.mark.parametrize(
+    ("refusals", "formats"),
+    [
+        (0, ["json_schema"]),
+        (1, ["json_schema", "json_object"]),
+        (2, ["json_schema", "json_object", None]),
+    ],
+)
+def test_compatible_services_may_refuse_json_formats(
+    status: int, refusals: int, formats: list[str | None]
+) -> None:
+    fake = FakeProvider("openai")
+    fake.text = '{"title": "Dal"}'
+    fake.replies = [failure(status) for _ in range(refusals)]
+    service = llm_service("openai", fake, **COMPATIBLE)
+    options = GenerationOptions(system_prompt="Be brief.")
+    data, _ = asyncio.run(service.generate_json(PROMPT, SCHEMA, options))
+
+    assert data == {"title": "Dal"}
+    assert json_formats(fake) == formats
+    for request in fake.requests:
+        system, user = json.loads(request.content)["messages"]
+        assert system["content"].startswith("Be brief.")
+        assert json.dumps(SCHEMA) in system["content"]
+        assert user == {"role": "user", "content": PROMPT}
+
+
+def test_a_request_refused_in_every_json_format_is_an_error() -> None:
+    fake = FakeProvider("openai")
+    fake.replies = [failure(400, "first"), failure(422, "second"), failure(400, "third")]
+    service = llm_service("openai", fake, **COMPATIBLE)
+    with pytest.raises(exceptions.LLMInvalidRequestError) as error:
+        asyncio.run(service.generate_json(PROMPT, SCHEMA))
+    assert len(fake.requests) == 3
+    assert error.value.provider_code == "first"
+
+
+def test_other_failures_do_not_change_the_json_format() -> None:
+    fake = FakeProvider("openai")
+    fake.text = '{"title": "Dal"}'
+    fake.replies = [failure(503)]
+    service = llm_service("openai", fake, **COMPATIBLE)
+    asyncio.run(service.generate_json(PROMPT, SCHEMA))
+    assert json_formats(fake) == ["json_schema", "json_schema"]
+
+    fake.requests.clear()
+    fake.replies = [failure(401)]
+    with pytest.raises(exceptions.LLMAccountError):
+        asyncio.run(service.generate_json(PROMPT, SCHEMA))
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize("text", ["Sure!", '{"title": 5}', "```json\n{}\n```"])
+def test_fallback_answers_are_checked_and_not_paid_for_twice(text: str) -> None:
+    fake = FakeProvider("openai")
+    fake.text = text
+    fake.replies = [failure(400)]
+    service = llm_service("openai", fake, **COMPATIBLE)
+    with pytest.raises(exceptions.LLMInvalidOutputError):
+        asyncio.run(service.generate_json(PROMPT, SCHEMA))
+    assert json_formats(fake) == ["json_schema", "json_object"]
+
+
+def test_openai_itself_gets_no_fallback() -> None:
+    fake = FakeProvider("openai")
+    fake.replies = [failure(400)]
+    with pytest.raises(exceptions.LLMInvalidRequestError):
+        asyncio.run(llm_service("openai", fake).generate_json(PROMPT, SCHEMA))
+    assert json_formats(fake) == ["json_schema"]
+    assert [message["role"] for message in fake.body["messages"]] == ["user"]
+
+
+@pytest.mark.parametrize("fence", ["```json", "```JSON", "```"])
+def test_json_in_a_code_block_is_read(fence: str) -> None:
+    fake = FakeProvider("openai")
+    fake.text = f'\n{fence}\n{{"title": "Use ``` here"}}\n```\n'
+    service = llm_service("openai", fake, **COMPATIBLE)
+    data, _ = asyncio.run(service.generate_json(PROMPT, SCHEMA))
+    assert data == {"title": "Use ``` here"}
+
+
+def test_a_refused_json_request_is_logged_without_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeProvider("openai")
+    fake.text = '{"title": "private answer"}'
+    fake.replies = [failure(400)]
+    with caplog.at_level(logging.INFO):
+        service = llm_service("openai", fake, **COMPATIBLE)
+        asyncio.run(service.generate_json("private prompt", SCHEMA))
+    [record] = [item for item in caplog.records if "refused" in item.message]
+    assert (record.response_format, record.provider_status) == ("json_schema", 400)
+    logged = str([vars(item) for item in caplog.records])
+    for secret in ("private", KEY, "PROVIDER DETAIL"):
+        assert secret not in logged
+
+
 def test_a_schema_from_a_model_has_no_references() -> None:
     schema = json_schema(TrendAnalysis)
 

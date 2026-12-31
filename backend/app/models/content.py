@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, CreatedAt, Timestamps, UUIDPrimaryKey, enum_column
@@ -133,7 +134,10 @@ class ContentItem(UUIDPrimaryKey, Timestamps, Base):
 
 
 class ContentAsset(UUIDPrimaryKey, Timestamps, Base):
-    """A file that belongs to a content item. The file itself is stored elsewhere."""
+    """A file that belongs to a content item. The file itself is stored elsewhere.
+
+    Whatever deletes the row must delete the file too: see app/services/videos.py.
+    """
 
     __tablename__ = "content_assets"
     __table_args__ = (
@@ -150,8 +154,48 @@ class ContentAsset(UUIDPrimaryKey, Timestamps, Base):
     mime_type: Mapped[str | None] = mapped_column(String(127))
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     duration_seconds: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    # What FFprobe says about a video: see VideoInfo in app/video/schemas.py.
+    media_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # The hosts to which the creator agreed that this file may be sent.
+    consented_services: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default="{}"
+    )
+    consented_at: Mapped[datetime | None]
 
     content_item: Mapped[ContentItem] = relationship(back_populates="assets")
+    video_analyses: Mapped[list[VideoAnalysis]] = relationship(
+        back_populates="content_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class VideoAnalysis(UUIDPrimaryKey, Timestamps, Base):
+    """What was heard and seen in an uploaded video.
+
+    What people say in a video is private, so this is the only place that has it, and it
+    is deleted together with the video.
+    """
+
+    __tablename__ = "video_analyses"
+    __table_args__ = (
+        # Repeating an analysis replaces it. Different agents can be compared.
+        UniqueConstraint("content_asset_id", "agent_name"),
+    )
+
+    content_asset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("content_assets.id", ondelete="CASCADE")
+    )
+    agent_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="SET NULL"), index=True
+    )
+    agent_name: Mapped[str] = mapped_column(String(100))
+    # The observations, with labels and times. `result` refers to them by label.
+    transcript: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    frames: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+    content_asset: Mapped[ContentAsset] = relationship(back_populates="video_analyses")
 
 
 class ContentMetric(CreatedAt, Base):

@@ -30,6 +30,7 @@ from app.models.enums import (
     MemorySource,
     MemoryStatus,
     Platform,
+    ReportType,
     UserRole,
 )
 from app.schemas.creators import SocialAccountRead
@@ -133,6 +134,50 @@ def test_extending_memories_keeps_existing_rows(database: Settings) -> None:
     with pytest.raises(IntegrityError, match="ck_creator_memories_kind"):
         command.downgrade(config, "293475ebddb8")
     run(database, check_kind_and_restore)
+
+
+def test_adding_strategies_keeps_reports_and_cannot_be_undone_with_some(
+    database: Settings,
+) -> None:
+    config = Config(ALEMBIC_INI)
+    before = "c4e8a1f2b735"
+    ids = {name: uuid.uuid4() for name in ("user", "profile", "old", "new")}
+
+    def insert(name: str, report_type: str) -> str:
+        return (
+            "INSERT INTO research_reports"
+            " (id, creator_profile_id, report_type, title, content)"
+            f" VALUES (:{name}, :profile, '{report_type}', 'x', 'x')"
+        )
+
+    async def add_old(session: AsyncSession) -> None:
+        for statement in (
+            "INSERT INTO users (id, email) VALUES (:user, 'reports@example.com')",
+            "INSERT INTO creator_profiles (id, user_id, name) VALUES (:profile, :user, 'x')",
+            insert("old", "analytics"),
+        ):
+            await session.execute(text(statement), ids)
+        await session.commit()
+        with pytest.raises(IntegrityError, match="ck_research_reports_report_type"):
+            await session.execute(text(insert("new", "strategy")), ids)
+
+    async def add_new(session: AsyncSession) -> None:
+        report = await session.get(models.ResearchReport, ids["old"])
+        assert report.report_type == ReportType.ANALYTICS
+        await session.execute(text(insert("new", "strategy")), ids)
+        await session.commit()
+
+    async def remove(session: AsyncSession) -> None:
+        await session.delete(await session.get(models.User, ids["user"]))
+        await session.commit()
+
+    command.downgrade(config, before)
+    run(database, add_old)
+    command.upgrade(config, "head")
+    run(database, add_new)
+    with pytest.raises(IntegrityError, match="ck_research_reports_report_type"):
+        command.downgrade(config, before)
+    run(database, remove)
 
 
 @pytest.mark.parametrize(

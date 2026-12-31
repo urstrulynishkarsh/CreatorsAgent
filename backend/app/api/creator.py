@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.dependencies import CurrentUserDep, SessionDep
+from app.dependencies import CurrentUserDep, SessionDep, VideosDep
 from app.errors import error_docs
 from app.models import CreatorProfile
 from app.models.enums import MemoryKind, MemoryStatus
@@ -17,7 +17,7 @@ from app.schemas.creator_input import (
     CreatorProfileWrite,
 )
 from app.schemas.creators import CreatorProfileRead
-from app.services import memories, profiles
+from app.services import memories, profiles, videos
 
 router = APIRouter(prefix="/creator", tags=["creator"], responses=error_docs(401, 503))
 
@@ -87,9 +87,12 @@ async def replace_profile(
     status_code=status.HTTP_204_NO_CONTENT,
     responses=error_docs(404),
 )
-async def delete_profile(user: CurrentUserDep, session: SessionDep) -> None:
-    """Permanently delete the profile with its memories, content, campaigns, and
-    connected accounts. The user account stays."""
+async def delete_profile(
+    user: CurrentUserDep, session: SessionDep, service: VideosDep
+) -> None:
+    """Permanently delete the profile with its memories, content, uploaded videos,
+    campaigns, and connected accounts. The user account stays."""
+    await videos.delete_all_files(session, service.storage, user.id)
     if not await profiles.delete_profile(session, user.id):
         raise profile_not_found()
 

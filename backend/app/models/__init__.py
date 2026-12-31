@@ -6,7 +6,13 @@ raises MissingGreenlet. Request it in the query, for example with selectinload()
 
 from app.models.agents import AgentEvent, AgentRun, CreatorMemory, ResearchReport
 from app.models.auth import AuthSession, RefreshToken
-from app.models.content import Campaign, ContentAsset, ContentItem, ContentMetric
+from app.models.content import (
+    Campaign,
+    ContentAsset,
+    ContentItem,
+    ContentMetric,
+    VideoAnalysis,
+)
 from app.models.creators import CreatorProfile, SocialAccount, User
 from app.models.governance import Approval, AuditLog, EvaluationResult
 
@@ -27,4 +33,5 @@ __all__ = [
     "ResearchReport",
     "SocialAccount",
     "User",
+    "VideoAnalysis",
 ]

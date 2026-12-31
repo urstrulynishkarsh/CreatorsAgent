@@ -14,9 +14,14 @@ from app.agents.example import EchoAgent
 from app.agents.executor import WorkflowExecutor
 from app.agents.orchestration.checkpoint import open_checkpointer
 from app.agents.registry import AgentRegistry
+from app.agents.strategy import StrategyAgent, StrategyWithoutMemoryAgent
 from app.agents.trend_research import (
     TrendResearchAgent,
     TrendResearchWithoutMemoryAgent,
+)
+from app.agents.video_intelligence import (
+    VideoIntelligenceAgent,
+    VideoTranscriptOnlyAgent,
 )
 from app.analytics.maintenance import maintain_regularly
 from app.analytics.service import AnalyticsService
@@ -28,7 +33,9 @@ from app.api import (
     health,
     llm,
     research,
+    strategy,
     system,
+    videos,
     workflows,
 )
 from app.config import get_settings
@@ -39,6 +46,7 @@ from app.research.service import ResearchService
 from app.schemas.errors import ErrorResponse
 from app.services.infrastructure import Infrastructure
 from app.services.research_reports import remove_expired_regularly
+from app.video.service import VideoService
 
 settings = get_settings()
 
@@ -54,6 +62,10 @@ def create_registry() -> AgentRegistry:
     registry.register(TrendResearchWithoutMemoryAgent())
     registry.register(AnalyticsAgent())
     registry.register(AnalyticsWithoutMemoryAgent())
+    registry.register(StrategyAgent())
+    registry.register(StrategyWithoutMemoryAgent())
+    registry.register(VideoIntelligenceAgent())
+    registry.register(VideoTranscriptOnlyAgent())
     return registry
 
 
@@ -74,17 +86,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     session_factory = app.state.infrastructure.session_factory
     research_service = ResearchService(settings, app.state.infrastructure)
     app.state.analytics = AnalyticsService(settings, app.state.infrastructure)
+    app.state.videos = VideoService(settings, app.state.infrastructure, app.state.llm)
     cleanup = [
         asyncio.create_task(
             remove_expired_regularly(session_factory, settings.youtube_retention_days)
         ),
         asyncio.create_task(maintain_regularly(app.state.analytics, session_factory)),
+        asyncio.create_task(app.state.videos.clean_regularly()),
     ]
     async with open_checkpointer(settings) as checkpointer:
         app.state.workflows = WorkflowExecutor(
             create_registry(),
             AgentServices(
-                app.state.llm, session_factory, research_service, app.state.analytics
+                app.state.llm,
+                session_factory,
+                research_service,
+                app.state.analytics,
+                app.state.videos,
             ),
             checkpointer,
         )
@@ -95,6 +113,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     for task in cleanup:
         task.cancel()
     await asyncio.gather(*cleanup, return_exceptions=True)
+    await app.state.videos.close()
     await app.state.analytics.close()
     await research_service.close()
     await app.state.llm.close()
@@ -115,6 +134,8 @@ app = FastAPI(
         {"name": "research", "description": "What agents found in public sources."},
         {"name": "accounts", "description": "Connected YouTube and Instagram accounts."},
         {"name": "analytics", "description": "What the creator's own numbers show."},
+        {"name": "strategy", "description": "Content strategies and calendars."},
+        {"name": "videos", "description": "Uploaded videos and what is in them."},
         {"name": "system", "description": "Information about the running system."},
     ],
     responses={500: {"model": ErrorResponse, "description": "Unexpected error"}},
@@ -141,4 +162,6 @@ app.include_router(workflows.router, prefix="/api/v1")
 app.include_router(research.router, prefix="/api/v1")
 app.include_router(accounts.router, prefix="/api/v1")
 app.include_router(analytics.router, prefix="/api/v1")
+app.include_router(strategy.router, prefix="/api/v1")
+app.include_router(videos.router, prefix="/api/v1")
 app.include_router(system.router, prefix="/api/v1")

@@ -54,7 +54,7 @@ def make_registry(*agents: BaseAgent) -> AgentRegistry:
 
 
 NO_SERVICES = AgentServices(
-    llm=None, session_factory=None, research=None, analytics=None
+    llm=None, session_factory=None, research=None, analytics=None, video=None
 )
 
 

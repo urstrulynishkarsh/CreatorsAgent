@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from app.models import AgentRun, ResearchReport
 from app.models.enums import ReportType, RunStatus
@@ -68,6 +69,34 @@ async def get_report(
     if report_type is not None:
         query = query.where(ResearchReport.report_type == report_type)
     return await session.scalar(query)
+
+
+async def list_latest(
+    session: AsyncSession,
+    profile_id: UUID,
+    report_type: ReportType,
+    *,
+    limit: int,
+    max_age_days: int | None = None,
+) -> list[tuple[ResearchReport, AgentRun]]:
+    """Return finished reports with the runs that wrote them, most recent first."""
+    query = (
+        select(ResearchReport, AgentRun)
+        .join(AgentRun, AgentRun.id == ResearchReport.agent_run_id)
+        .where(
+            ResearchReport.creator_profile_id == profile_id,
+            ResearchReport.report_type == report_type,
+            # The report is saved a moment before its attempt ends.
+            AgentRun.status == RunStatus.SUCCEEDED,
+        )
+        .options(defer(AgentRun.prompt))  # Large, and nobody needs it.
+        .order_by(ResearchReport.created_at.desc(), ResearchReport.id)
+        .limit(limit)
+    )
+    if max_age_days is not None:
+        oldest = func.now() - timedelta(days=max_age_days)
+        query = query.where(ResearchReport.created_at > oldest)
+    return [(report, run) for report, run in await session.execute(query)]
 
 
 def visible_sources(report: ResearchReport, max_age_days: int) -> list[dict[str, Any]]:

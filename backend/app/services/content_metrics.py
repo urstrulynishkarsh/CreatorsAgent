@@ -4,13 +4,14 @@ from collections.abc import Collection
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.analytics.analysis import Earlier
 from app.analytics.exceptions import AccountDisconnectedError
-from app.analytics.schemas import Metrics, Performance
+from app.analytics.schemas import DataPoint, Metrics, Performance
 from app.models import ContentItem, ContentMetric, ResearchReport, SocialAccount
 from app.models.enums import AccountStatus, ContentStatus, ContentType, Platform
 from app.services.agent_runs import LeaseLostError
@@ -51,6 +52,69 @@ async def save_analytics_report(
     """Refuse to save data of an account that was disconnected in the meantime."""
     await _lock_accounts(session, account_ids)
     await save_report(session, run_id, report)
+
+
+async def list_latest_totals(
+    session: AsyncSession, profile_id: UUID, account_ids: Collection[UUID], *, limit: int
+) -> list[tuple[ContentItem, ContentMetric]]:
+    """Return the newest content of these accounts with its last measurement."""
+    latest = (
+        select(ContentMetric)
+        .where(ContentMetric.content_item_id == ContentItem.id)
+        .order_by(ContentMetric.captured_at.desc())
+        .limit(1)
+        .lateral()
+    )
+    metric = aliased(ContentMetric, latest)
+    rows = await session.execute(
+        select(ContentItem, metric)
+        .join(latest, true())
+        .where(
+            ContentItem.creator_profile_id == profile_id,
+            ContentItem.social_account_id.in_(account_ids),
+            ContentItem.platform_content_id.is_not(None),
+            ContentItem.published_at.is_not(None),
+        )
+        .order_by(ContentItem.published_at.desc(), ContentItem.id)
+        .limit(limit)
+    )
+    return [(item, found) for item, found in rows]
+
+
+async def find_measurements(
+    session: AsyncSession, profile_id: UUID, metric_ids: Collection[int]
+) -> dict[int, tuple[ContentItem, ContentMetric]]:
+    """Return those that still exist and belong to this creator, by their id."""
+    if not metric_ids:
+        return {}
+    rows = await session.execute(
+        select(ContentItem, ContentMetric)
+        .join(ContentMetric, ContentMetric.content_item_id == ContentItem.id)
+        .where(
+            ContentMetric.id.in_(metric_ids),
+            ContentItem.creator_profile_id == profile_id,
+        )
+    )
+    return {metric.id: (item, metric) for item, metric in rows}
+
+
+def as_data_point(item: ContentItem, metric: ContentMetric) -> DataPoint:
+    """The totals of one video or post, in the form that reports have."""
+    return DataPoint(
+        platform=item.platform,
+        account_id=item.social_account_id,
+        kind="content",
+        name=item.title,
+        raw={
+            name: value
+            for name in COLUMNS
+            if (value := getattr(metric, name)) is not None
+        },
+        raw_is_total=True,
+        content_type=item.content_type,
+        published_at=item.published_at,
+        retrieved_at=metric.captured_at,
+    )
 
 
 async def _lock_accounts(session: AsyncSession, ids: Collection[UUID]) -> None:

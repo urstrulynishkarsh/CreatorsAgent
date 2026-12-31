@@ -1,5 +1,6 @@
 """Requests and answers in the form shared by all providers."""
 
+import base64
 import uuid
 from decimal import Decimal
 from enum import StrEnum
@@ -31,9 +32,22 @@ class Message(BaseModel):
     content: str = Field(min_length=1)
 
 
+class Picture(BaseModel):
+    # Shown to the model before the picture, if the provider allows text in between.
+    label: str
+    mime_type: str
+    data: bytes = Field(repr=False)
+
+    @property
+    def base64(self) -> str:
+        return base64.b64encode(self.data).decode()
+
+
 class LLMRequest(BaseModel):
     model: str = Field(min_length=1)
     messages: list[Message] = Field(min_length=1)
+    # They belong to the last message, and come before its text.
+    pictures: list[Picture] = []
     system_prompt: str | None = None
     # None leaves it to the model. Some models accept no other value.
     temperature: float | None = Field(default=None, ge=0, le=2)

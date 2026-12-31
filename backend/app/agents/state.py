@@ -7,7 +7,7 @@ creator's memories by id, because deleting a memory does not change saved states
 
 import operator
 from datetime import UTC, datetime
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 from uuid import UUID
 
 from app.models.enums import ApprovalStatus, RunStatus
@@ -55,6 +55,8 @@ class WorkflowState(TypedDict):
     task_type: str
     # Set when the request asks for one agent by name.
     requested_agent: str | None
+    # The file that the task is about. States from before it existed do not have it.
+    asset_id: NotRequired[str | None]
 
     execution_plan: list[PlanStep]
     # The current step of the plan, and its agent.
@@ -95,6 +97,7 @@ def initial_state(
     user_request: str,
     task_type: str,
     requested_agent: str | None,
+    asset_id: UUID | None = None,
 ) -> WorkflowState:
     created_at = now()
     return WorkflowState(
@@ -104,6 +107,7 @@ def initial_state(
         user_request=user_request,
         task_type=task_type,
         requested_agent=requested_agent,
+        asset_id=None if asset_id is None else str(asset_id),
         execution_plan=[],
         task_id=None,
         current_agent=None,

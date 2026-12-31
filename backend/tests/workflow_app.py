@@ -17,6 +17,7 @@ from app.llm.services.llm_service import LLMService
 from app.models import AgentRun, CreatorProfile, User
 from app.research.service import ResearchService
 from app.services.infrastructure import Infrastructure
+from app.video.service import VideoService
 from tests.workflows import make_registry
 
 
@@ -77,6 +78,7 @@ async def running_app(
     llm: LLMService | None = None,
     research: ResearchService | None = None,
     analytics: Callable[[Infrastructure], AnalyticsService] | None = None,
+    video: Callable[[Infrastructure], VideoService] | None = None,
     **options: Any,
 ) -> AsyncIterator[App]:
     infrastructure = Infrastructure(settings)
@@ -85,6 +87,7 @@ async def running_app(
         infrastructure.session_factory,
         research,
         analytics and analytics(infrastructure),
+        video and video(infrastructure),
     )
     try:
         async with open_checkpointer(settings) as checkpointer:

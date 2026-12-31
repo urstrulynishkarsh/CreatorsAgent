@@ -186,7 +186,7 @@ class WorkflowExecutor:
             if profile_id is None:
                 raise ProfileRequiredError
             run, lease = await self._runs.create_workflow(
-                profile_id, request.model_dump()
+                profile_id, request.model_dump(mode="json", exclude_none=True)
             )
         logger.info(
             "Workflow started",
@@ -391,7 +391,9 @@ def _result(
     workflow_id: UUID, status: RunStatus, error: str | None, snapshot: StateSnapshot
 ) -> WorkflowResult:
     state: WorkflowState = snapshot.values
-    if not state:  # Nothing was saved yet.
+    # Nothing was saved yet, or only LangGraph's own first checkpoint, which has just the
+    # fields that nodes add to.
+    if "execution_status" not in state:
         return WorkflowResult(workflow_id=workflow_id, status=status, error=error)
     # The status and the state are read one after the other, so the state can already be
     # further. Only show what belongs to the status.
@@ -424,6 +426,7 @@ def _first_state(user_id: UUID, run: AgentRun) -> WorkflowState:
         user_request=request.user_request,
         task_type=request.task_type,
         requested_agent=request.agent_name,
+        asset_id=request.asset_id,
     )
 
 

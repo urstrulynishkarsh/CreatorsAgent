@@ -11,6 +11,7 @@ from app.analytics.service import AnalyticsService
 from app.llm.schemas import LLMResponse
 from app.llm.services.llm_service import LLMService
 from app.research.service import ResearchService
+from app.video.service import VideoService
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class AgentServices:
     session_factory: async_sessionmaker[AsyncSession]
     research: ResearchService
     analytics: AnalyticsService
+    video: VideoService
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,8 @@ class AgentTask:
     messages: list[dict[str, str]]
     # What the earlier steps of the plan returned, in order.
     previous_results: list[dict[str, Any]]
+    # The file that the task is about, as the client gave it: check that it is theirs.
+    asset_id: UUID | None = None
 
 
 @dataclass(frozen=True)

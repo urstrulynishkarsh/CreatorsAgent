@@ -22,6 +22,7 @@ from app.services.rate_limit import (
     RateLimitUnavailableError,
     count_attempt,
 )
+from app.video.service import VideoService
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,14 @@ def get_analytics(request: Request) -> AnalyticsService:
 
 
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
+
+
+def get_videos(request: Request) -> VideoService:
+    """Return the instance created at startup in app.main.lifespan."""
+    return request.app.state.videos
+
+
+VideosDep = Annotated[VideoService, Depends(get_videos)]
 
 
 async def get_session(infrastructure: InfrastructureDep) -> AsyncIterator[AsyncSession]:

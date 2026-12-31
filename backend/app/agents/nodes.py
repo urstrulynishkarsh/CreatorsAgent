@@ -210,11 +210,13 @@ def _success(
 
 
 def _task(state: WorkflowState, step: PlanStep) -> AgentTask:
+    asset_id = state.get("asset_id")
     return AgentTask(
         task_type=step["task_type"],
         user_request=state["user_request"],
         messages=state["messages"],
         previous_results=results_in_order(state),
+        asset_id=None if asset_id is None else UUID(asset_id),
     )
 
 

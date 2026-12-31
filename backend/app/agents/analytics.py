@@ -11,14 +11,12 @@ The first and third step do not see memories, so that both versions of the agent
 explain the same data.
 """
 
-import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from textwrap import shorten
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar
 from uuid import UUID
-
-from pydantic import BaseModel
 
 from app.agents.base.base_agent import (
     AgentContext,
@@ -28,6 +26,7 @@ from app.agents.base.base_agent import (
     BaseAgent,
 )
 from app.agents.exceptions import AgentInputError, AgentOutputError
+from app.agents.prompts import ask, lines, to_json
 from app.agents.state import check_output
 from app.agents.trend_research import MAX_MEMORIES, MAX_MEMORY_LENGTH, PROFILE_FIELDS
 from app.analytics.analysis import CALCULATIONS, COMMON_CALCULATIONS, METRICS, Analysis
@@ -35,8 +34,6 @@ from app.analytics.evidence import MAX_ITEMS, MAX_TOPICS, ClaimFilter
 from app.analytics.schemas import DataPoint, Period
 from app.analytics.service import AccountPerformance
 from app.llm.exceptions import LLMNotConfiguredError
-from app.llm.schemas import json_schema
-from app.llm.services.llm_service import GenerationOptions
 from app.models import ResearchReport
 from app.models.enums import Platform, ReportType
 from app.schemas.analytics import (
@@ -52,8 +49,6 @@ DEFAULT_DAYS = 28
 MAX_DAYS = 366
 # YouTube needs this long for a day's numbers.
 DELAY_DAYS = 3
-
-Answer = TypeVar("Answer", bound=BaseModel)
 
 PERIOD_INSTRUCTIONS = """\
 Which days does the creator's request ask about? Answer with the first and the last day, \
@@ -138,21 +133,23 @@ class AnalyticsAgent(BaseAgent):
 
         content = {k: v for k, v in analysis.points.items() if v.kind == "content"}
         await _add_topics(task, analysis, content, context)
-        answer = await _ask(
+        answer = await ask(
             context,
             ANALYSIS_INSTRUCTIONS,
             PerformanceAnalysis,
             {
                 "Today": datetime.now(UTC).date().isoformat(),
                 "Request": task.user_request,
-                "Creator": _json({k: v for k, v in creator.profile.items() if v}),
-                "Meaning of the numbers": _explain(accounts),
+                "Creator": to_json({k: v for k, v in creator.profile.items() if v}),
+                "Meaning of the numbers": explain_metrics(
+                    account.performance.platform for account in accounts
+                ),
                 "What is missing": "\n".join(analysis.limitations),
             },
             private={
                 "Memories": (
-                    _lines({k: text for k, (_, text) in creator.memories.items()}),
-                    _lines({k: f"memory {id}" for k, (id, _) in creator.memories.items()}),
+                    lines({k: text for k, (_, text) in creator.memories.items()}),
+                    lines({k: f"memory {id}" for k, (id, _) in creator.memories.items()}),
                 ),
                 "Data": _private(analysis.points),
             },
@@ -224,7 +221,7 @@ async def _choose_period(
     today = datetime.now(UTC).date()
     end = today - timedelta(days=DELAY_DAYS)
     default = Period(start=end - timedelta(days=DEFAULT_DAYS - 1), end=end)
-    plan = await _ask(
+    plan = await ask(
         context,
         PERIOD_INSTRUCTIONS,
         PeriodPlan,
@@ -285,61 +282,24 @@ async def _add_topics(
     }
     if len(titles) < 2:
         return
-    plan = await _ask(
+    plan = await ask(
         context,
         TOPIC_INSTRUCTIONS,
         TopicPlan,
         {},
-        private={"Videos and posts": (_lines(titles), "\n".join(titles))},
+        private={"Videos and posts": (lines(titles), "\n".join(titles))},
     )
     analysis.add_topics(ClaimFilter(content, task.user_request).topics(plan))
 
 
-async def _ask(
-    context: AgentContext,
-    instructions: str,
-    answer: type[Answer],
-    parts: dict[str, str],
-    private: dict[str, tuple[str, str]] | None = None,
-) -> Answer:
-    """`private` has what the model reads, and what the record of the prompt says.
-
-    The record stays when a memory is deleted or an account is disconnected.
-    """
-    private = private or {}
-    read = parts | {name: text for name, (text, _) in private.items()}
-    recorded = parts | {name: text for name, (_, text) in private.items()}
-    data, response = await context.services.llm.generate_json(
-        _prompt(read),
-        json_schema(answer),
-        GenerationOptions(system_prompt=instructions),
-        user_id=context.user_id,
-    )
-    context.record_llm_call(f"{instructions}\n\n{_prompt(recorded)}", response)
-    return answer.model_validate(data)
-
-
-def _prompt(parts: dict[str, str]) -> str:
-    return "\n\n".join(f"# {name}\n{text}" for name, text in parts.items() if text)
-
-
-def _json(value: Any) -> str:
-    # On one line, so that no title can pretend to be other data.
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _lines(items: dict[str, Any]) -> str:
-    return "\n".join(f"{label} {_json(value)}" for label, value in items.items())
-
-
 def _private(points: dict[str, DataPoint]) -> tuple[str, str]:
     return (
-        _lines({label: _describe(point) for label, point in points.items()}),
+        lines({label: describe_point(point) for label, point in points.items()}),
         "\n".join(f"{label} see the analytics report" for label in points),
     )
 
 
-def _describe(point: DataPoint) -> dict[str, Any]:
+def describe_point(point: DataPoint) -> dict[str, Any]:
     fields = {
         "platform": point.platform.value,
         "kind": point.kind,
@@ -356,14 +316,14 @@ def _describe(point: DataPoint) -> dict[str, Any]:
     return {name: value for name, value in fields.items() if value}
 
 
-def _explain(accounts: list[AccountPerformance]) -> str:
-    platforms = dict.fromkeys(account.performance.platform for account in accounts)
-    lines = [
+def explain_metrics(platforms: Iterable[Platform]) -> str:
+    """Say what the names of the platforms' values and of ours mean."""
+    found = [
         f"{platform.value} {name}: {text}"
-        for platform in platforms
+        for platform in dict.fromkeys(platforms)
         for name, text in (METRICS[platform] | CALCULATIONS[platform]).items()
     ]
-    return "\n".join([*lines, *(f"{k}: {v}" for k, v in COMMON_CALCULATIONS.items())])
+    return "\n".join([*found, *(f"{k}: {v}" for k, v in COMMON_CALCULATIONS.items())])
 
 
 def _groups(points: dict[str, DataPoint], kind: str) -> list[DataGroup]:

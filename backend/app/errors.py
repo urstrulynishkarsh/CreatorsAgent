@@ -18,6 +18,7 @@ from app.agents import exceptions as workflow
 from app.analytics import exceptions as analytics
 from app.llm import exceptions as llm
 from app.schemas.errors import ErrorBody, ErrorDetail, ErrorResponse
+from app.video import exceptions as video
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,18 @@ ANALYTICS_ERROR_STATUS: dict[type[analytics.AnalyticsError], int] = {
     analytics.AnalyticsNotConfiguredError: 503,
     analytics.AnalyticsLimitError: 503,
     analytics.AnalyticsUnavailableError: 503,
+}
+
+# Only where a request uploads or reads a video. In a workflow, they end the agent.
+VIDEO_ERROR_STATUS: dict[type[video.VideoError], int] = {
+    video.UploadInterruptedError: 400,
+    video.VideoConsentError: 403,
+    video.VideoNotFoundError: 404,
+    video.VideoTooLargeError: 413,
+    video.VideoTypeError: 415,
+    video.InvalidVideoError: 422,
+    video.VideoNotConfiguredError: 503,
+    video.VideoStorageError: 503,
 }
 
 WORKFLOW_ERROR_STATUS: dict[type[workflow.WorkflowError], int] = {
@@ -142,6 +155,13 @@ async def handle_analytics_error(
     return error_response(status, code=code, message=error.message)
 
 
+async def handle_video_error(_: Request, error: video.VideoError) -> JSONResponse:
+    status = VIDEO_ERROR_STATUS.get(type(error), 500)
+    # Python's name for 413 depends on its version. This is the one used below.
+    code = "content_too_large" if status == 413 else HTTPStatus(status).name.lower()
+    return error_response(status, code=code, message=error.message)
+
+
 class UnhandledErrorMiddleware:
     """Logs unexpected exceptions and returns a generic 500.
 
@@ -211,4 +231,5 @@ def register_error_handling(app: FastAPI) -> None:
     app.add_exception_handler(llm.LLMError, handle_llm_error)
     app.add_exception_handler(workflow.WorkflowError, handle_workflow_error)
     app.add_exception_handler(analytics.AnalyticsError, handle_analytics_error)
+    app.add_exception_handler(video.VideoError, handle_video_error)
     app.add_middleware(UnhandledErrorMiddleware)

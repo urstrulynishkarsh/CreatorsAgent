@@ -18,6 +18,8 @@ class WorkflowRequest(BaseModel):
     task_type: Annotated[str, line(100)]
     # Only needed to choose between several agents for the same task.
     agent_name: Annotated[str, line(100)] | None = None
+    # Only for tasks about one file, such as an uploaded video.
+    asset_id: UUID | None = None
 
 
 class ApprovalDecision(BaseModel):

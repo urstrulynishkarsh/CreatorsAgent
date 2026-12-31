@@ -58,6 +58,9 @@ class OllamaProvider(LLMProvider):
 
 def _body(request: LLMRequest, *, stream: bool) -> dict[str, Any]:
     messages = [message.model_dump() for message in request.messages]
+    if request.pictures:
+        # Without labels, so the prompt must name them in the same order.
+        messages[-1]["images"] = [picture.base64 for picture in request.pictures]
     if request.system_prompt:
         messages.insert(0, {"role": "system", "content": request.system_prompt})
     options: dict[str, Any] = {"num_predict": request.max_output_tokens}

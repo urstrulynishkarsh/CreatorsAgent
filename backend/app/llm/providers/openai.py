@@ -1,5 +1,7 @@
 """OpenAI, and other services that offer the same Chat Completions API."""
 
+import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, Self
 
@@ -16,11 +18,16 @@ from app.llm.exceptions import (
 )
 from app.llm.schemas import Completion, FinishReason, LLMRequest, TokenUsage
 
+logger = logging.getLogger(__name__)
+
 FINISH_REASONS = {
     "stop": FinishReason.STOP,
     "length": FinishReason.LENGTH,
     "content_filter": FinishReason.CONTENT_FILTER,
 }
+
+# Ways to ask for JSON, from the strictest to one that every service accepts.
+JSON_FORMATS = ("json_schema", "json_object", None)
 
 
 class OpenAIProvider(LLMProvider):
@@ -28,6 +35,8 @@ class OpenAIProvider(LLMProvider):
 
     def __init__(self, client: openai.AsyncOpenAI) -> None:
         self._client = client
+        host = client.base_url.host
+        self._is_openai = host == "openai.com" or host.endswith(".openai.com")
 
     @classmethod
     def from_settings(cls, settings: Settings, client: httpx2.AsyncClient) -> Self:
@@ -45,15 +54,66 @@ class OpenAIProvider(LLMProvider):
         )
 
     async def _complete(self, request: LLMRequest) -> Completion:
-        answer = await self._client.chat.completions.create(**_parameters(request))
+        needs_help = request.response_schema is not None and not self._is_openai
+        if needs_help:
+            answer = await self._create_json(request)
+        else:
+            answer = await self._client.chat.completions.create(**_parameters(request))
         choice = answer.choices[0]
+        text = choice.message.content or ""
+        if needs_help:
+            text = _without_code_block(text)
         return Completion(
-            text=choice.message.content or "",
+            text=text,
             model=answer.model,
             usage=_usage(answer.usage),
             finish_reason=_finish_reason(choice),
             provider_request_id=answer.id,
         )
+
+    async def _create_json(self, request: LLMRequest) -> Any:
+        """Ask a service that may not know every response_format.
+
+        It can also ignore the format without an error. So the prompt has the schema
+        from the start, which avoids paying for a second answer. Only a refusal leads
+        to another request. What was refused is not remembered: the reason can be this
+        one schema, and other requests should not get a weaker format for it.
+        """
+        parameters = _parameters(request)
+        schema_format = parameters.pop("response_format")
+        instructions = (
+            "Answer only with JSON that matches this JSON Schema, without Markdown or "
+            f"any other text:\n{json.dumps(request.response_schema, ensure_ascii=False)}"
+        )
+        system = "\n\n".join(filter(None, (request.system_prompt, instructions)))
+        parameters["messages"] = [
+            {"role": "system", "content": system},
+            *_messages(request),
+        ]
+        refusal: openai.APIStatusError | None = None
+        for name in JSON_FORMATS:
+            if name == "json_schema":
+                parameters["response_format"] = schema_format
+            elif name == "json_object":
+                parameters["response_format"] = {"type": name}
+            else:
+                del parameters["response_format"]
+            try:
+                return await self._client.chat.completions.create(**parameters)
+            except (openai.BadRequestError, openai.UnprocessableEntityError) as error:
+                refusal = refusal or error
+                # Without the service's message, which can repeat the prompt.
+                logger.warning(
+                    "LLM request for JSON was refused",
+                    extra={
+                        "request_id": request.request_id,
+                        "model": request.model,
+                        "response_format": name,
+                        "provider_status": error.status_code,
+                    },
+                )
+        # The format was not the reason, so the first refusal says the most.
+        raise refusal
 
     async def _stream(self, request: LLMRequest) -> AsyncIterator[Completion]:
         stream = await self._client.chat.completions.create(
@@ -85,8 +145,21 @@ class OpenAIProvider(LLMProvider):
         return None
 
 
+def _messages(request: LLMRequest) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [item.model_dump() for item in request.messages]
+    if request.pictures:
+        parts: list[dict[str, Any]] = []
+        for picture in request.pictures:
+            url = f"data:{picture.mime_type};base64,{picture.base64}"
+            parts.append({"type": "text", "text": picture.label})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        parts.append({"type": "text", "text": messages[-1]["content"]})
+        messages[-1]["content"] = parts
+    return messages
+
+
 def _parameters(request: LLMRequest) -> dict[str, Any]:
-    messages = [message.model_dump() for message in request.messages]
+    messages = _messages(request)
     if request.system_prompt:
         messages.insert(0, {"role": "system", "content": request.system_prompt})
     parameters: dict[str, Any] = {
@@ -107,6 +180,15 @@ def _parameters(request: LLMRequest) -> dict[str, Any]:
             },
         }
     return parameters
+
+
+def _without_code_block(text: str) -> str:
+    """Some models wrap JSON in Markdown, although they are told not to."""
+    # Not a regular expression: a strange answer could keep one busy for minutes.
+    first, _, rest = text.strip().partition("\n")
+    if first.strip().lower() in ("```", "```json") and rest.endswith("```"):
+        return rest.removesuffix("```")
+    return text
 
 
 def _usage(usage: Any) -> TokenUsage | None:

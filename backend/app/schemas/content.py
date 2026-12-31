@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from app.models.enums import (
@@ -51,6 +52,9 @@ class ContentAssetRead(RecordSchema):
     mime_type: str | None
     size_bytes: int | None
     duration_seconds: Decimal | None
+    media_info: dict[str, Any] | None
+    consented_services: list[str]
+    consented_at: datetime | None
     created_at: datetime
     updated_at: datetime
 

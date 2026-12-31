@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import utils as langsmith_utils
 
+from app.agents import executor as executor_module
 from app.agents import nodes
 from app.agents.base.base_agent import AgentContext, AgentResult, AgentTask, BaseAgent
 from app.agents.exceptions import (
@@ -507,3 +509,13 @@ def test_a_late_decision_does_not_answer_the_next_request(runs: FakeRunStore) ->
 
     asyncio.run(main())
     assert calls == ["first", "second"]
+
+
+def test_a_workflow_can_be_read_before_its_first_step() -> None:
+    """LangGraph's first checkpoint has only the fields that nodes add to."""
+    first = SimpleNamespace(
+        values={"messages": [], "errors": [], "intermediate_results": {}}, interrupts=()
+    )
+    result = executor_module._result(uuid.uuid4(), RunStatus.RUNNING, None, first)
+    assert result.status == RunStatus.RUNNING
+    assert result.intermediate_results == []

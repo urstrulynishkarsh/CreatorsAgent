@@ -92,6 +92,11 @@ class AnalyticsService:
             or self._settings.youtube_derived_metrics_approved
         )
 
+    @property
+    def youtube_retention_days(self) -> int:
+        """How long YouTube's data in reports may be used."""
+        return self._settings.youtube_retention_days
+
     # Connecting
 
     async def start_connection(self, user_id: UUID, platform: Platform) -> Connection:

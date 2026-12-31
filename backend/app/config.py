@@ -108,11 +108,41 @@ class Settings(BaseSettings):
     # nothing from them.
     youtube_derived_metrics_approved: bool = False
 
+    # Analysis of videos that creators upload. FFmpeg must be installed. What is not set
+    # up here is left out, and nothing is sent anywhere without the creator's agreement.
+    # Uploaded files. In Docker, this is a volume.
+    media_path: Path = ENV_FILE.parent / "media"
+    video_max_upload_mb: int = Field(default=500, ge=1, le=20_000)
+    # For all videos of one creator together.
+    video_max_total_mb: int = Field(default=5_000, ge=1)
+    video_max_duration_seconds: int = Field(default=30 * 60, ge=1, le=4 * 60 * 60)
+    # For each start of FFmpeg.
+    video_process_timeout_seconds: float = Field(default=300, ge=1, le=1800)
+    # Pictures are further apart if there would be more than video_max_frames.
+    video_frame_interval_seconds: float = Field(default=5, ge=0.5, le=600)
+    video_max_frames: int = Field(default=60, ge=1, le=500)
+    video_frames_per_request: int = Field(default=4, ge=1, le=20)
+    # A model of llm_provider that understands pictures. A model that does not may invent
+    # what it sees, so llm_model is never used without being named here.
+    vision_model: str = ""
+    # Any service with OpenAI's API for transcriptions, also one on this machine.
+    transcription_model: str = ""
+    transcription_base_url: str = "https://api.openai.com/v1"
+    transcription_api_key: SecretStr = SecretStr("")
+    # What the model can answer with. Only the last one tells speakers apart.
+    transcription_format: Literal["json", "verbose_json", "diarized_json"] = "json"
+    transcription_timeout_seconds: float = Field(default=120, ge=1, le=1800)
+
     @property
     def is_deployed(self) -> bool:
         return self.app_env in ("staging", "production")
 
-    @field_validator("openai_base_url", "ollama_base_url", "api_public_url")
+    @field_validator(
+        "openai_base_url",
+        "ollama_base_url",
+        "api_public_url",
+        "transcription_base_url",
+    )
     @classmethod
     def check_base_url(cls, value: str) -> str:
         url = urlsplit(value)
@@ -127,6 +157,13 @@ class Settings(BaseSettings):
         url = urlsplit(self.openai_base_url)
         if url.scheme != "https" and url.hostname not in LOCAL_HOSTS:
             raise ValueError("OPENAI_BASE_URL must use https, to protect the key")
+        return self
+
+    @model_validator(mode="after")
+    def check_transcription_is_encrypted(self) -> Self:
+        url = urlsplit(self.transcription_base_url)
+        if url.scheme != "https" and url.hostname not in LOCAL_HOSTS:
+            raise ValueError("TRANSCRIPTION_BASE_URL must use https, to protect videos")
         return self
 
     @field_validator("token_encryption_key")

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-CreatorOS is intended to become a multimodal, multi-agent AI platform for YouTube and Instagram creators. Right now it is only a foundation: a FastAPI app with health, system, authentication, creator (profile and memory), language model, workflow, research, account, and analytics endpoints, a LangGraph workflow engine, a database schema of which the campaign, asset, approval, evaluation, and audit tables are not used yet, and a React landing page with placeholder sections. The agents are an example that echoes the request, trend research on YouTube and the web, and analytics of accounts that creators connect. No real account has been connected yet, so do not call the analytics integrations live. The frontend does not call the backend, so it has no login.
+CreatorOS is intended to become a multimodal, multi-agent AI platform for YouTube and Instagram creators. Right now it is only a foundation: a FastAPI app with health, system, authentication, creator (profile and memory), language model, workflow, research, account, analytics, strategy, and video endpoints, a LangGraph workflow engine, a database schema of which the campaign, approval, evaluation, and audit tables are not used yet, and a React landing page with placeholder sections. The agents are an example that echoes the request, trend research on YouTube and the web, analytics of accounts that creators connect, content strategies from all of this, and an explanation of uploaded videos. No real account has been connected yet, so do not call the analytics integrations live. The strategy and video agents have never run with real models. The frontend does not call the backend, so it has no login.
 
 ## Commands
 
@@ -118,6 +118,7 @@ A single `.env` at the repository root serves both Compose and the backend, and 
 - Only `LLMError` classes with `retryable = True` are retried, and `llm_timeout_seconds` covers all attempts. Timeouts are not retried. A stream is retried only before its first piece.
 - Routes that call a model use `UserIdDep` from `app/api/llm.py`, which returns the database connection to the pool first. Holding it during a slow model call would exhaust the pool.
 - JSON Schemas from clients must pass `check_schema` (`app/schemas/llm.py`). Validate with an explicit empty `Registry()`: by default jsonschema downloads remote `$ref`s.
+- With another host in `OPENAI_BASE_URL`, `OpenAIProvider` puts the schema into the prompt and falls back from `json_schema` to `json_object` to no format, but only when a request is refused (400, 422). An unusable answer is never requested again, because it was paid for. OpenAI itself gets no fallback, so keep the host the same between compared versions.
 - A plain model call has no table, only a log line. When an agent makes the call, copy usage, cost, and model from `LLMResponse` to its `AgentRun`.
 - Tests replace only the network (`tests/llm.py`), so that the real SDKs are exercised.
 
@@ -174,6 +175,37 @@ A single `.env` at the repository root serves both Compose and the backend, and 
 - The first two model calls of the agent must not see memories, so that `analytics` and `analytics_without_memory` explain the same data.
 - To add a platform: subclass `AnalyticsProvider`, and extend `PROVIDERS` and `create_providers` in `app/analytics/service.py`, and `RULES`, `METRICS`, and `CALCULATIONS` in `analysis.py`.
 - Tests imitate the platforms with `tests/platforms.py`.
+
+## Strategies
+
+- `StrategyAgent` (`app/agents/strategy.py`) only reads what is stored, through `read_inputs` (`app/strategy/inputs.py`). It must not call platforms or other agents, publish, or create content items.
+- Everything that it can be based on has a label: `p` profile, `t` findings, `d` own data, `m` memories. To add a kind of input, give it a label, a `Basis`, and an entry in `Inputs.references`.
+- `ResearchReport.sources` of a strategy holds references, never the data. `strategy_reports.find_evidence` reads it from the original report or from `content_metrics`, so that deletion and expiry there are enough. Never copy platform data into a strategy.
+- The structured strategy is the `output` of the report's agent run. Reports count only once that run has succeeded.
+- Every suggestion passes `StrategyFilter` (`app/strategy/evidence.py`), which extends `ClaimFilter`. New text fields belong in `ADVICE` if they say what to do. Its word lists are English only.
+- The model must not write dates or times to post. `app/strategy/calendar.py` calculates them. A time needs enough of the creator's own posts, and `may_calculate` for the platform.
+- What does not exist goes into `missing_data`, which the model also reads.
+- Suggestions of other agents (video ideas, recommendations) are not evidence, so they are not among the inputs.
+- `strategy_without_memory` must send the same requests except for the section `Memories`. Tests compare them whole.
+- Prompts are built with `ask` (`app/agents/prompts.py`). Pass memories, numbers, and titles as `private`, with a text for the record that does not contain them.
+
+## Videos
+
+- Agents use `VideoService` (`context.services.video`), never FFmpeg, a provider, or a file directly. A video is a `ContentAsset` with `media_info`, and `AgentTask.asset_id` names it. Load it with `videos.get_video`, which checks the owner.
+- Nothing of a video may go to a host that is not in `consented_services`. `external_services` must include every host that gets sound, pictures, or text from it, so a new provider needs an honest `external_host`.
+- What was said or shown is only in `video_analyses`, which is deleted with the video. Never put it into the state, outputs, recorded prompts, logs, or memories: pass it to `ask` as `private`.
+- Files are deleted before their rows, and get their final name after the row exists, so no file is ever without a row. Whatever deletes a profile must first call `videos.delete_all_files` in the same transaction.
+- Paths come only from `LocalStorage`, by names that it made. Never use a client's file name, and never return `storage_uri`.
+- Uploads are read from `request.stream()`: FastAPI receives a whole form before it checks the login. Titles are in a header, because addresses are logged.
+- Start FFmpeg only through `MediaTools._run`, and with `SAFE_INPUT` for uploads: other formats can make it read other files. Its log can quote the file, so do not log it.
+- A killed process must have its pipes read to the end, or `wait()` hangs.
+- Failures of hearing or seeing are a `SignalStatus` and a limitation. Only if both found nothing does the agent fail, before the last model call.
+- `gpt-transcribe` returns no times, so times come from cutting the sound at pauses. Names of speakers are only valid within one request.
+- `LLMService.generate_json(pictures=...)` is only for `VISION_MODEL`, which clients cannot use. Never fall back to `LLM_MODEL`: a model that cannot see may invent an answer.
+- The model names observations and writes no times. Every text passes `VideoFilter` (`app/video/evidence.py`).
+- `video_analyses` has one row for each video and agent, which a repetition replaces. `save_analysis` refuses an attempt that lost its lease, and a video that was deleted.
+- `video_intelligence_transcript_only` exists for comparisons (RQ1). Keep it the same as `video_intelligence` in everything else.
+- Highlights, clips, and publishing are not part of this. Tests make their videos with FFmpeg (`tests/videos.py`), and are skipped without it.
 
 ## Frontend structure
 

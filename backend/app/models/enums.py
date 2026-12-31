@@ -94,6 +94,7 @@ class ReportType(StrEnum):
     AUDIENCE = "audience"
     # The creator's own numbers, from accounts that they connected.
     ANALYTICS = "analytics"
+    STRATEGY = "strategy"
     OTHER = "other"
 
 

@@ -44,7 +44,7 @@ def test_all_models_are_registered_and_relationships_are_valid() -> None:
     assert set(TABLES) == {
         getattr(models, name).__tablename__ for name in models.__all__
     }
-    assert len(TABLES) == 16
+    assert len(TABLES) == 17
 
 
 def test_relationships_link_both_sides() -> None:

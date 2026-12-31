@@ -2,7 +2,7 @@
 
 An autonomous multimodal multi-agent AI platform for YouTube and Instagram creators, featuring creator memory, trend research, video intelligence, content generation, and feedback-driven optimization.
 
-**Status:** project foundation. The API has health, system, authentication, creator, language model, workflow, research, account, and analytics endpoints, and the frontend is a landing page with placeholder sections. Through the API, users can register, log in, describe themselves in a creator profile, save memories, and generate text with a language model. They can also start workflows of agents. One agent researches trends on YouTube and the web. Another explains how the creator's own videos and posts performed, once they connect an account. The connections to YouTube Analytics and Instagram have only been tested with imitated platforms so far. The rest of the database schema is in place, but nothing uses it yet.
+**Status:** project foundation. The API has health, system, authentication, creator, language model, workflow, research, account, analytics, strategy, and video endpoints, and the frontend is a landing page with placeholder sections. Through the API, users can register, log in, describe themselves in a creator profile, save memories, and generate text with a language model. They can also upload videos, and start workflows of agents. One agent researches trends on YouTube and the web. Another explains how the creator's own videos and posts performed, once they connect an account. A third plans a content strategy and a calendar for a week from all of this. A fourth explains what is said and shown in an uploaded video. The connections to YouTube Analytics and Instagram have only been tested with imitated platforms so far. The rest of the database schema is in place, but nothing uses it yet.
 
 ## Stack
 
@@ -10,6 +10,7 @@ An autonomous multimodal multi-agent AI platform for YouTube and Instagram creat
 - **Frontend:** React, TypeScript, Vite
 - **Language models:** Google Gemini, OpenAI, or local models with Ollama
 - **Agent orchestration:** LangGraph
+- **Video:** FFmpeg
 - **Infrastructure:** PostgreSQL with pgvector, Redis, Docker Compose
 
 ## Run everything with Docker
@@ -225,6 +226,8 @@ OPENAI_API_KEY=<your key>
 
 Another service that offers the OpenAI Chat Completions API works too, with `OPENAI_BASE_URL=https://<host>/v1`. Whoever runs it receives your key and can read every prompt and answer, so do not send creators' data to a service you have no agreement with.
 
+Such a service may not support JSON Schemas. JSON requests to it therefore also have the schema in the prompt. If it refuses `json_schema` (400 or 422), the backend tries `json_object`, and then no format. Every answer is still checked against the schema.
+
 **Ollama:** install it from [ollama.com](https://ollama.com), start it, and download a model. No key is needed, and prompts stay on your machine.
 
 ```bash
@@ -331,7 +334,7 @@ LLM_PRICING={"model-name": {"input": 0, "output": 0}}
 
 ## Agent workflows
 
-`backend/app/agents/` runs agents in a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) workflow. There are an example that returns the request, with the task type `echo`, and the [trend research](#trend-research) agent.
+`backend/app/agents/` runs agents in a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) workflow. There are an example that returns the request, with the task type `echo`, and the agents for [trend research](#trend-research), [analytics](#analytics), [strategy](#strategy), and [videos](#video-intelligence).
 
 All endpoints need `Authorization: Bearer <access token>` and a creator profile. Each user can start 10 workflows a minute and 200 a day. A workflow of another user gives 404, exactly like one that does not exist.
 
@@ -603,13 +606,155 @@ The configured language model receives the numbers and the titles. Unless it run
 
 Revenue, demographics, traffic sources, live streams as a type of their own, Instagram stories, and Instagram's insights about whole accounts. Reach and Instagram's total interactions are only in reports, since `content_metrics` has no column for them. Instagram's average watch time is left out because its unit is not documented.
 
+## Strategy
+
+The agent `strategy` plans what a creator should make: a content strategy, and a calendar for the seven days from tomorrow. It uses what is stored already, asks no platform, and starts no other agent. **It publishes nothing**, and creates no content items: the calendar is a suggestion.
+
+It has only been tested with an imitated language model. How good the strategies of a real one are, and how many of its suggestions the checks below leave out, is unknown.
+
+### Setup
+
+It needs `JWT_SECRET_KEY` and a language model, as for [trend research](#trend-research), with the same recommendation of 8192 for `LLM_MAX_OUTPUT_TOKENS`. There is no new variable. Run `python -m app.db.init` once, because this feature has a migration, and restart the backend.
+
+The result is only as specific as its data. For a good one, fill in the profile, and run trend research and analytics first. At least one field of the profile besides the name, a memory, or a report is needed.
+
+### Use
+
+| Endpoint under `/api/v1/strategy` | What it does |
+| --- | --- |
+| `POST /generate` | Starts the workflow and returns 202 with its `workflow_id` at once. The body can have a `user_request` and an `agent_name`, and may be `{}` |
+| `GET /reports` | Lists your strategies, most recent first, with `limit` (1 to 100, default 20) and `offset` |
+| `GET /reports/{report_id}` | Returns one strategy with the evidence behind it |
+
+```bash
+curl -X POST http://localhost:8000/api/v1/strategy/generate \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"user_request": "Help me reach more working parents"}'
+
+# How it goes, and the strategy in final_result once it has succeeded
+curl http://localhost:8000/api/v1/workflows/$WORKFLOW_ID -H "Authorization: Bearer $TOKEN"
+
+curl http://localhost:8000/api/v1/strategy/reports/$REPORT_ID -H "Authorization: Bearer $TOKEN"
+```
+
+It counts towards the same limits as all [workflows](#agent-workflows), and `/api/v1/workflows` with the task type `strategy` does the same.
+
+A strategy has `summary`, `audience`, `pillars`, `formats`, `trending_topics`, `competitor_patterns`, `posting_frequency`, `platform_recommendations`, `growth_opportunities`, and `calendar`. Besides them:
+
+- `missing_data` says what did not exist, such as analytics of a platform. `limitations` says what restricts the rest, and how many suggestions were left out.
+- `days_without_content` lists the days without an entry.
+- `used_reports` lists the reports that it used, and which agents wrote them.
+
+### What a suggestion is based on
+
+All texts are suggestions of the model. Each names its `evidence`, and the application derives the `basis` from that:
+
+| Label | `basis` | What it is |
+| --- | --- | --- |
+| `p1` | `profile` | What the creator wrote in a field of the profile |
+| `t1` | `public_research` | A finding from the 3 latest trend reports of the last 30 days, with its sources. A model wrote it |
+| `d1` | `own_data` | Numbers from the newest analytics report about each account, and stored totals of up to 20 older videos and posts |
+| none | `memory` | One of the 30 most recent active memories, by its id in `memory_ids` |
+
+In a report, `evidence` shows what the labels stand for. The data is read from where it is kept, and never copied. So when an account is disconnected, or YouTube's data expires, it is gone from strategies too.
+
+The application decides these things, and not the model:
+
+- **What is kept.** Suggestions are dropped if they have no real evidence, contain numbers other than small ones in advice, repeat a title or a memory, or mix the data of several accounts. Trending topics need a researched trend, and competitor patterns a finding about competitors.
+- **The calendar.** Dates follow the time zone of the profile. An entry needs a pillar of the strategy and a format that the platform has. Topics that share half of their words with an earlier one are dropped.
+- **When to post.** `posting_time` is set only if the creator's own posts show it: at least 5 posts in each of two times of day of 3 hours, with a median at least 20 % above all others. Only posts that were at least 7 days old when they were measured count, and on YouTube only those published in the analyzed period. Most creators do not have that many, so it is usually null. Even then it shows what happened, not that the time was the reason.
+
+What the checks cannot do: tell whether the evidence proves a suggestion, or recognize numbers in words. Unfounded claims such as "this is trending", and times to post within texts, are found by their usual English words only.
+
+### Comparing with and without memory
+
+Send `"agent_name": "strategy_without_memory"`. Tests compare the whole requests of both agents: they differ only in the memories, as long as the model answers the first request in the same way. For a fair comparison:
+
+- Start both right after each other, and check that `used_reports` is the same in both.
+- Reports of `trend_research` and `analytics` were influenced by memories themselves, and both agents get them. To rule that out, create the reports with `trend_research_without_memory` and `analytics_without_memory`.
+
+No experiment has been run ([RQ2](research/research_questions.md)).
+
+### Rules of the platforms
+
+A strategy uses findings about public videos and the creator's own numbers together. [YouTube's rules](#youtubes-rules) and the [rules for connected accounts](#rules-for-connected-accounts) apply here too, with the same open points. The model gets the findings, but not the titles and counts of others. Without `YOUTUBE_DERIVED_METRICS_APPROVED`, staging and production leave out everything calculated from YouTube's numbers, also times to post.
+
+## Video intelligence
+
+Creators upload a video, and the agent `video_intelligence` explains what is said and shown in it. It finds no highlights to cut, makes no clips, and publishes nothing.
+
+It has only been tested with real FFmpeg and **imitated services**. How good the results of real models are is unknown.
+
+### Setup
+
+Besides `JWT_SECRET_KEY` and a [language model](#language-models), it needs FFmpeg (`brew install ffmpeg` or `apt install ffmpeg`; the Docker image has it) and at least one of these. Then run `python -m app.db.init` once, because this feature has a migration, and restart the backend.
+
+| Variable in `.env` | What it is |
+| --- | --- |
+| `VISION_MODEL` | A model of `LLM_PROVIDER` that understands pictures. **Check that it does:** some services ignore pictures without an error, and the model then invents what it sees |
+| `TRANSCRIPTION_MODEL`, `TRANSCRIPTION_API_KEY` | Speech recognition, for example OpenAI's `gpt-transcribe` |
+| `TRANSCRIPTION_BASE_URL` | Another server with OpenAI's API for transcriptions, such as one for Whisper on your own machine. That one needs no key |
+| `TRANSCRIPTION_FORMAT` | `json` works with every model. The sound is cut at pauses into parts of up to 25 seconds, and each part has one time. `verbose_json` has the more exact times of Whisper, and `diarized_json` also tells speakers apart |
+
+On OpenAI's own service, only `whisper-1` and `gpt-4o-transcribe-diarize` support the last two formats, and [both end on 2027-02-26](https://developers.openai.com/api/docs/deprecations). `gpt-transcribe` supports only `json`, so with it, `speakers` is always null.
+
+The limits for size, length, space, and pictures are in `.env.example`. By default, a video can have 500 MB and 30 minutes, and at most 60 pictures of it are looked at. For long videos, `LLM_MAX_OUTPUT_TOKENS` should be 8192.
+
+### Use
+
+| Endpoint under `/api/v1/videos` | What it does |
+| --- | --- |
+| `GET /options` | Returns the limits, what can be analyzed, and the `external_services` |
+| `POST ?platform=youtube` | Uploads a video: the body is the file itself, not a form. MP4, MOV, WebM, and MKV |
+| `GET`, `GET /{video_id}` | Lists your videos, or returns one |
+| `DELETE /{video_id}` | Deletes the file, its transcript, and its analyses for good |
+| `POST /{video_id}/analysis` | Starts the analysis and returns 202 with its `workflow_id` at once |
+| `GET /{video_id}/analysis` | Returns the last finished analysis |
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/videos?platform=youtube" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  -H "Video-Title: Lentil%20soup" --data-binary @soup.mp4
+
+curl -X POST http://localhost:8000/api/v1/videos/$VIDEO_ID/analysis \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"agree_to_external_processing": true}'
+
+# How it goes, and then what was found
+curl http://localhost:8000/api/v1/workflows/$WORKFLOW_ID -H "Authorization: Bearer $TOKEN"
+curl http://localhost:8000/api/v1/videos/$VIDEO_ID/analysis -H "Authorization: Bearer $TOKEN"
+```
+
+`curl --data-binary` reads the whole file into memory first. For large ones, use `-T soup.mp4 -X POST`.
+
+`transcript` and `frames` hold what was recognized, with times in seconds. `result` has `summary`, `topics`, `category`, `key_moments`, and `speakers`, whose `evidence` names these observations: `a3` is a part of the speech, and `v7` a picture. `speech` and `pictures` say whether each was analyzed, and `limitations` what is missing.
+
+Each creator can upload 30 videos an hour and do 20 analyses a day. Repeating an analysis replaces the last one.
+
+### Where videos go
+
+- **The file never leaves the server.** An analysis sends its sound to the transcription service, single pictures to the vision model, and the transcript and descriptions to the language model.
+- `external_services` lists the hosts outside this machine that get any of this. The creator must agree once for each video. If you configure another service, they are asked again. With Ollama and a transcription server on this machine, the list is empty and nothing leaves it.
+- What was said and shown is only in `video_analyses`. Workflows, recorded prompts, and logs do not have it. Deleting a video or the profile deletes it, but not what external services received.
+- Files are not encrypted. Protect the disk or volume that holds `MEDIA_PATH`, and its backups. Several workers must share the same one.
+
+### How reliable it is
+
+- The application drops texts without evidence, quotes and times that are not in the video, and links. Times of key moments come from their evidence. It cannot check whether an observation really proves a text.
+- Speech recognition and vision models make mistakes, and can also invent things. Silence is not sent, because models tend to hear words in it.
+- One picture every 5 seconds or more is looked at. What happens in between, and sounds that are not speech, are missing.
+- The cost of a run is unknown as soon as something was transcribed, because these services do not all report tokens.
+- Videos that do not say how long they are, such as recordings made in a browser, are refused.
+
+To compare with the transcript alone ([RQ1](research/research_questions.md)), send `"agent_name": "video_intelligence_transcript_only"`, and read its result with `?agent_name=video_intelligence_transcript_only`. No experiment has been run.
+
 ## Checks
 
 ```bash
 # From backend/, with the virtual environment active
 python -m pytest
 
-# Also test the migrations, login, profiles, memories, workflows, research, and analytics against the PostgreSQL
+# Also test the migrations, login, profiles, memories, workflows, research, analytics, strategies, and videos against the PostgreSQL
 # server in .env. This creates temporary databases and never touches the existing one
 RUN_POSTGRES_TESTS=1 python -m pytest
 

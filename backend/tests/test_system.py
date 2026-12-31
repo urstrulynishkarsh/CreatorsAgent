@@ -74,6 +74,13 @@ def test_docs_list_every_endpoint(client: TestClient) -> None:
         "/api/v1/accounts/{platform}/connect",
         "/api/v1/accounts/{platform}/callback",
         "/api/v1/analytics/reports/{report_id}",
+        "/api/v1/strategy/generate",
+        "/api/v1/strategy/reports",
+        "/api/v1/strategy/reports/{report_id}",
+        "/api/v1/videos",
+        "/api/v1/videos/options",
+        "/api/v1/videos/{video_id}",
+        "/api/v1/videos/{video_id}/analysis",
         "/api/v1/system/info",
         "/api/v1/system/status",
     }

@@ -1,8 +1,11 @@
 """Shared fixtures. Only tests that use `database`, which are optional, need a service."""
 
 import asyncio
+import atexit
 import os
+import shutil
 import socket
+import tempfile
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any, Self
@@ -15,6 +18,12 @@ from fastapi.testclient import TestClient
 # if .env has some, and the results must not depend on them.
 for name in ("GOOGLE", "INSTAGRAM"):
     os.environ[f"{name}_CLIENT_ID"] = os.environ[f"{name}_CLIENT_SECRET"] = ""
+
+# Nor may one store files next to real ones, or use a real transcription service.
+os.environ["MEDIA_PATH"] = tempfile.mkdtemp(prefix="creatoros-test-")
+atexit.register(shutil.rmtree, os.environ["MEDIA_PATH"], ignore_errors=True)
+for name in ("VISION_MODEL", "TRANSCRIPTION_MODEL", "TRANSCRIPTION_API_KEY"):
+    os.environ[name] = ""
 
 from app import main
 from app.config import Settings, get_settings

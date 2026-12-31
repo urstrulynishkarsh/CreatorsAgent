@@ -5,9 +5,10 @@ import json
 import logging
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx2
@@ -15,7 +16,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 from referencing import Registry
 
-from app.config import Settings
+from app.config import LOCAL_HOSTS, Settings
 from app.llm.base import LLMProvider
 from app.llm.exceptions import (
     LLMError,
@@ -30,6 +31,7 @@ from app.llm.schemas import (
     LLMRequest,
     LLMResponse,
     Message,
+    Picture,
     ProviderHealth,
     StreamChunk,
 )
@@ -85,6 +87,19 @@ class LLMService:
             or model in self._settings.llm_allowed_models
         )
 
+    def external_host(self, model: str) -> str | None:
+        """Where the prompts for this model go, or None if they stay on this machine."""
+        match self._settings.llm_provider:
+            case "gemini":
+                return "generativelanguage.googleapis.com"
+            case "openai":
+                host = urlsplit(self._settings.openai_base_url).hostname
+            case "ollama":
+                if model.endswith("cloud"):  # Ollama passes these on.
+                    return "ollama.com"
+                host = urlsplit(self._settings.ollama_base_url).hostname
+        return None if host in LOCAL_HOSTS else host
+
     async def generate_text(
         self,
         prompt: str | list[Message],
@@ -103,9 +118,13 @@ class LLMService:
         options: GenerationOptions | None = None,
         *,
         user_id: UUID | None = None,
+        pictures: Sequence[Picture] = (),
     ) -> tuple[Any, LLMResponse]:
-        """Return the parsed answer, which is certain to match the JSON Schema."""
-        request = self._request(prompt, options, schema)
+        """Return the parsed answer, which is certain to match the JSON Schema.
+
+        Pictures need a model that understands them. Others may invent an answer.
+        """
+        request = self._request(prompt, options, schema, pictures)
         response = await self._retrying(
             request, self._get_provider().generate_structured
         )
@@ -184,12 +203,15 @@ class LLMService:
         prompt: str | list[Message],
         options: GenerationOptions | None,
         schema: dict[str, Any] | None = None,
+        pictures: Sequence[Picture] = (),
     ) -> LLMRequest:
         options = options or GenerationOptions()
         model = options.model or self.default_model
         if model is None:
             raise LLMNotConfiguredError
-        if not self.is_allowed(model):
+        # Only our own code sends pictures, and only it may use the model for them.
+        is_vision = bool(pictures) and model == self._settings.vision_model
+        if not is_vision and not self.is_allowed(model):
             raise LLMModelNotAllowedError
         limit = self._settings.llm_max_output_tokens
         if isinstance(prompt, str):
@@ -197,6 +219,7 @@ class LLMService:
         return LLMRequest(
             model=model,
             messages=prompt,
+            pictures=list(pictures),
             system_prompt=options.system_prompt,
             temperature=options.temperature,
             max_output_tokens=min(options.max_output_tokens or limit, limit),

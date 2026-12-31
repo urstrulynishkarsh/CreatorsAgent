@@ -89,6 +89,10 @@ def test_the_agents_of_the_application_are_valid() -> None:
         "trend_research_without_memory",
         "analytics",
         "analytics_without_memory",
+        "strategy",
+        "strategy_without_memory",
+        "video_intelligence",
+        "video_intelligence_transcript_only",
     ]
 
 

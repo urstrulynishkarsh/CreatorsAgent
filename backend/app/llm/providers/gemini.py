@@ -79,15 +79,26 @@ class GeminiProvider(LLMProvider):
 
 def _parameters(request: LLMRequest) -> dict[str, Any]:
     is_json = request.response_schema is not None
+    contents = [
+        types.Content(
+            role="model" if message.role == "assistant" else "user",
+            parts=[types.Part(text=message.content)],
+        )
+        for message in request.messages
+    ]
+    contents[-1].parts[:0] = [
+        part
+        for picture in request.pictures
+        for part in (
+            types.Part(text=picture.label),
+            types.Part(
+                inline_data=types.Blob(mime_type=picture.mime_type, data=picture.data)
+            ),
+        )
+    ]
     return {
         "model": request.model,
-        "contents": [
-            types.Content(
-                role="model" if message.role == "assistant" else "user",
-                parts=[types.Part(text=message.content)],
-            )
-            for message in request.messages
-        ],
+        "contents": contents,
         "config": types.GenerateContentConfig(
             system_instruction=request.system_prompt,
             temperature=request.temperature,

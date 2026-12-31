@@ -46,7 +46,7 @@ class ClaimFilter:
             number for text in (*names, request) for number in NUMBER.findall(text)
         }
         self._titles = {
-            _normal(point.name)
+            normal(point.name)
             for point in points.values()
             if point.kind == "content"
             and point.name
@@ -143,11 +143,11 @@ class ClaimFilter:
         return labels
 
     def _is_clean(self, text: str, *, is_advice: bool = False) -> bool:
-        normal = _normal(text)
+        plain = normal(text)
         is_clean = (
-            bool(normal)
+            bool(plain)
             and LINK.search(text) is None
-            and not any(title in normal for title in self._titles)
+            and not any(title in plain for title in self._titles)
             and not self._has_figures(text, is_advice=is_advice)
         )
         self._figures += not is_clean
@@ -170,5 +170,5 @@ class ClaimFilter:
         )
 
 
-def _normal(text: str) -> str:
+def normal(text: str) -> str:
     return " ".join(text.casefold().split())

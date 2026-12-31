@@ -61,6 +61,7 @@ async def delete_profile(session: AsyncSession, user_id: UUID) -> bool:
     """Delete the profile and, through the foreign keys, everything belonging to it.
 
     The user account and the audit log stay. Returns False if there is no profile.
+    Uploaded files are not in the database: call videos.delete_all_files before.
     """
     # The saved states of workflows have no foreign keys.
     await delete_checkpoints(session, user_id)

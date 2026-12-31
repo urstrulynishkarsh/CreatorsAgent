@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Videos of creators
+/media/
+
 # Python
 __pycache__/
 *.py[cod]
