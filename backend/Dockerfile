@@ -8,6 +8,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+# For setting up the database. The server itself never runs migrations.
+COPY alembic.ini ./
+COPY migrations ./migrations
 
 # Do not run the server as root.
 RUN useradd --system --no-create-home creatoros

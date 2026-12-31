@@ -9,13 +9,37 @@ services:
   backend:
     build: ../backend
     environment:
+      APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
       # Inside the Compose network, services are reached by service name.
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-creatoros}
+      POSTGRES_USER: ${POSTGRES_USER:-creatoros}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-15}
+      REFRESH_TOKEN_DAYS: ${REFRESH_TOKEN_DAYS:-30}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_ALLOWED_MODELS: "${LLM_ALLOWED_MODELS:-[]}"
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-2048}
+      LLM_PRICING: "${LLM_PRICING:-{}}"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      # The machine that runs Docker, where localhost would mean this container.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    extra_hosts:
+      # Docker Desktop has this name by itself, but Docker on Linux does not.
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -35,7 +59,8 @@ services:
       - "127.0.0.1:5173:80"
 
   postgres:
-    image: postgres:17-alpine
+    # The official PostgreSQL 17 image plus the pgvector extension.
+    image: pgvector/pgvector:0.8.6-pg17-trixie
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-creatoros}
       POSTGRES_USER: ${POSTGRES_USER:-creatoros}

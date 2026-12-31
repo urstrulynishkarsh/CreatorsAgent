@@ -1,25 +1,13 @@
-"""Tests for the health endpoints and CORS. No running services are needed."""
+"""Tests for the health endpoints and CORS."""
 
-import pytest
+from collections.abc import Callable
+
 from fastapi.testclient import TestClient
 
-from app.api import health
 from app.config import get_settings
-from app.main import app
-
-client = TestClient(app)
 
 
-def stub_reachable(monkeypatch: pytest.MonkeyPatch, reachable_ports: set[int]) -> None:
-    """Replace the network check so only the given ports appear to be open."""
-
-    async def fake_is_reachable(host: str, port: int) -> bool:
-        return port in reachable_ports
-
-    monkeypatch.setattr(health, "is_reachable", fake_is_reachable)
-
-
-def test_health_returns_name_and_version() -> None:
+def test_health_returns_name_and_version(client: TestClient) -> None:
     settings = get_settings()
     response = client.get("/health")
 
@@ -31,9 +19,10 @@ def test_health_returns_name_and_version() -> None:
     }
 
 
-def test_ready_when_all_services_are_reachable(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = get_settings()
-    stub_reachable(monkeypatch, {settings.postgres_port, settings.redis_port})
+def test_ready_when_all_services_are_up(
+    client: TestClient, set_infrastructure: Callable[..., None]
+) -> None:
+    set_infrastructure(postgres=True, redis=True)
     response = client.get("/ready")
 
     assert response.status_code == 200
@@ -43,8 +32,10 @@ def test_ready_when_all_services_are_reachable(monkeypatch: pytest.MonkeyPatch) 
     }
 
 
-def test_not_ready_when_a_service_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub_reachable(monkeypatch, {get_settings().postgres_port})
+def test_not_ready_when_a_service_is_down(
+    client: TestClient, set_infrastructure: Callable[..., None]
+) -> None:
+    set_infrastructure(postgres=True, redis=False)
     response = client.get("/ready")
 
     assert response.status_code == 503
@@ -54,7 +45,7 @@ def test_not_ready_when_a_service_is_down(monkeypatch: pytest.MonkeyPatch) -> No
     }
 
 
-def test_cors_allows_only_configured_origins() -> None:
+def test_cors_allows_only_configured_origins(client: TestClient) -> None:
     allowed = get_settings().cors_origins[0]
     accepted = client.get("/health", headers={"Origin": allowed})
     rejected = client.get("/health", headers={"Origin": "https://not-allowed.example"})

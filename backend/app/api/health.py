@@ -1,69 +1,34 @@
-"""Liveness and readiness endpoints."""
+"""Liveness and readiness endpoints, for Docker and other orchestrators."""
 
-import asyncio
-import logging
-from typing import Annotated, Literal
+from fastapi import APIRouter, Response, status
 
-from fastapi import APIRouter, Depends, Response, status
-from pydantic import BaseModel
+from app.dependencies import InfrastructureDep, SettingsDep
+from app.schemas.health import HealthResponse, ReadyResponse
 
-from app.config import Settings, get_settings
-
-logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
-CHECK_TIMEOUT_SECONDS = 2.0
 
-
-class HealthResponse(BaseModel):
-    status: Literal["ok"]
-    name: str
-    version: str
-
-
-class ReadyResponse(BaseModel):
-    status: Literal["ready", "not_ready"]
-    checks: dict[str, bool]
-
-
-async def is_reachable(host: str, port: int) -> bool:
-    """Return whether a TCP connection to host:port can be opened."""
-    try:
-        async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
-            _, writer = await asyncio.open_connection(host, port)
-            writer.close()
-            await writer.wait_closed()
-    except OSError as error:  # TimeoutError is a subclass of OSError.
-        logger.warning("Cannot reach %s:%s: %r", host, port, error)
-        return False
-    return True
-
-
-@router.get("/health")
-async def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
+@router.get("/health", summary="Is the API running?")
+async def health(settings: SettingsDep) -> HealthResponse:
     """Liveness: the process is running. Does not depend on other services."""
     return HealthResponse(
         status="ok", name=settings.app_name, version=settings.app_version
     )
 
 
-@router.get("/ready", responses={503: {"model": ReadyResponse}})
-async def ready(
-    response: Response, settings: Annotated[Settings, Depends(get_settings)]
-) -> ReadyResponse:
-    """Readiness: PostgreSQL and Redis accept connections, otherwise 503.
-
-    This only checks the network. Replace it with real queries once the
-    database layer exists.
-    """
-    postgres, redis = await asyncio.gather(
-        is_reachable(settings.postgres_host, settings.postgres_port),
-        is_reachable(settings.redis_host, settings.redis_port),
-    )
-    all_ready = postgres and redis
-    if not all_ready:
+@router.get(
+    "/ready",
+    summary="Can the API serve requests?",
+    responses={
+        503: {"model": ReadyResponse, "description": "PostgreSQL or Redis is down"}
+    },
+)
+async def ready(response: Response, infrastructure: InfrastructureDep) -> ReadyResponse:
+    """Readiness: PostgreSQL and Redis both answer a query, otherwise 503."""
+    result = await infrastructure.check()
+    if not result.all_up:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return ReadyResponse(
-        status="ready" if all_ready else "not_ready",
-        checks={"postgres": postgres, "redis": redis},
+        status="ready" if result.all_up else "not_ready",
+        checks={"postgres": result.postgres, "redis": result.redis},
     )
