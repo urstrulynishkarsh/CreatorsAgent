@@ -1,4 +1,4 @@
-"""Records of agent work, and what agents know. No agents exist yet."""
+"""Records of agent work, and what agents know."""
 
 from __future__ import annotations
 
@@ -47,7 +47,10 @@ EMBEDDING_DIMENSIONS = 1536
 
 
 class AgentRun(UUIDPrimaryKey, Timestamps, Base):
-    """One execution of an agent, with what is needed to compare and repeat it."""
+    """One execution of an agent, with what is needed to compare and repeat it.
+
+    A workflow is also a run. The attempts of its agents have it as their parent.
+    """
 
     __tablename__ = "agent_runs"
     __table_args__ = (
@@ -95,6 +98,11 @@ class AgentRun(UUIDPrimaryKey, Timestamps, Base):
     # Latency is finished_at - started_at.
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
+
+    # Only for workflows: which worker runs it, and until when no other may take over.
+    # See app/services/agent_runs.py.
+    lease_token: Mapped[uuid.UUID | None]
+    lease_expires_at: Mapped[datetime | None]
 
     creator_profile: Mapped[CreatorProfile] = relationship(back_populates="agent_runs")
     parent_run: Mapped[AgentRun | None] = relationship(
@@ -189,7 +197,7 @@ class CreatorMemory(UUIDPrimaryKey, Timestamps, Base):
 
 
 class ResearchReport(UUIDPrimaryKey, Timestamps, Base):
-    """Findings about trends, competitors, or an audience."""
+    """Findings about trends, competitors, an audience, or the creator's own numbers."""
 
     __tablename__ = "research_reports"
     __table_args__ = (Index(None, "creator_profile_id", "created_at"),)
@@ -208,7 +216,9 @@ class ResearchReport(UUIDPrimaryKey, Timestamps, Base):
     )
     title: Mapped[str] = mapped_column(String(500))
     content: Mapped[str] = mapped_column(Text)
-    # Where each claim comes from: a list of objects with url, title, retrieved_at.
+    # Where each claim comes from: a list of objects with label, provider, url,
+    # retrieved_at, and more. YouTube's data in it expires, see
+    # app/services/research_reports.py.
     sources: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, server_default=text("'[]'::jsonb")
     )

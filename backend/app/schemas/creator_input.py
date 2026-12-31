@@ -70,12 +70,14 @@ def check_competitor(value: str) -> str:
     return value
 
 
-def check_details(value: dict[str, Any]) -> dict[str, Any]:
+def check_json(
+    value: dict[str, Any], *, max_length: int, max_depth: int
+) -> dict[str, Any]:
     """Refuse what PostgreSQL cannot store as JSONB, and anything very large."""
 
     def check(item: Any, depth: int) -> None:
-        if depth > MAX_DETAILS_DEPTH:
-            raise ValueError(f"Use at most {MAX_DETAILS_DEPTH} levels of nesting")
+        if depth > max_depth:
+            raise ValueError(f"Use at most {max_depth} levels of nesting")
         if isinstance(item, str) and "\x00" in item:
             raise ValueError("Text must not contain NUL characters")
         if isinstance(item, dict):
@@ -93,9 +95,15 @@ def check_details(value: dict[str, Any]) -> dict[str, Any]:
         text.encode()
     except ValueError:
         raise ValueError("Contains a value that is not valid JSON") from None
-    if len(text) > MAX_DETAILS_LENGTH:
-        raise ValueError(f"Use at most {MAX_DETAILS_LENGTH} characters of JSON")
+    if len(text) > max_length:
+        raise ValueError(f"Use at most {max_length} characters of JSON")
     return value
+
+
+def check_details(value: dict[str, Any]) -> dict[str, Any]:
+    return check_json(
+        value, max_length=MAX_DETAILS_LENGTH, max_depth=MAX_DETAILS_DEPTH
+    )
 
 
 ShortList = Annotated[

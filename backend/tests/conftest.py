@@ -1,6 +1,8 @@
 """Shared fixtures. Only tests that use `database`, which are optional, need a service."""
 
 import asyncio
+import os
+import socket
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any, Self
@@ -9,6 +11,11 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
+# Before the application reads its settings. No test may use real OAuth clients, not even
+# if .env has some, and the results must not depend on them.
+for name in ("GOOGLE", "INSTAGRAM"):
+    os.environ[f"{name}_CLIENT_ID"] = os.environ[f"{name}_CLIENT_SECRET"] = ""
+
 from app import main
 from app.config import Settings, get_settings
 from app.db.init import initialize_database
@@ -16,6 +23,25 @@ from app.dependencies import get_infrastructure
 from app.main import app
 from app.services.infrastructure import InfrastructureStatus
 from tests.postgres import run_on_server
+
+
+LIVE_TESTS = ("RUN_LLM_TESTS", "RUN_YOUTUBE_TESTS", "RUN_WEB_TESTS")
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make tests fail if they would use the keys in .env, except the live tests."""
+    if any(os.environ.get(name) == "1" for name in LIVE_TESTS):
+        return
+    look_up = socket.getaddrinfo
+
+    def only_local(host: Any, *args: Any, **options: Any) -> Any:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name not in (None, "localhost", "127.0.0.1", "::1"):
+            raise AssertionError(f"Tests must not connect to {name}")
+        return look_up(host, *args, **options)
+
+    monkeypatch.setattr(socket, "getaddrinfo", only_local)
 
 
 class FakeInfrastructure:
@@ -27,10 +53,18 @@ class FakeInfrastructure:
 
 
 class FakeRedis:
-    """Counts like Redis for the commands that rate limiting uses."""
+    """Imitates the commands that rate limiting and connecting accounts use."""
 
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
+        self.values: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, *, ex: int) -> None:
+        assert ex > 0
+        self.values[key] = value
+
+    async def getdel(self, key: str) -> str | None:
+        return self.values.pop(key, None)
 
     def pipeline(self, transaction: bool) -> "FakePipeline":
         assert transaction

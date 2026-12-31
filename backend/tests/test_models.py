@@ -127,6 +127,7 @@ def test_every_model_has_a_schema_that_matches_and_hides_secrets() -> None:
             "User": {"password_hash"},
             "SocialAccount": {"access_token", "refresh_token"},
             "CreatorMemory": {"embedding", "embedding_model"},
+            "AgentRun": {"lease_token", "lease_expires_at"},
         }.get(name, set())
         assert hidden == expected, name
         assert set(schemas[f"{name}Read"].model_fields) <= set(columns.keys())

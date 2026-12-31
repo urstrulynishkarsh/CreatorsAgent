@@ -13,11 +13,12 @@ from pydantic import SecretStr, ValidationError
 from app.config import Settings
 from app.llm import exceptions
 from app.llm.factory import create_provider, provider_class
-from app.llm.schemas import FinishReason, LLMResponse, Message
+from app.llm.schemas import FinishReason, LLMResponse, Message, json_schema
 from app.llm.services import llm_service as service_module
 from app.llm.services.llm_service import GenerationOptions, LLMService
 from app.logging_config import configure_logging
 from app.schemas.llm import GenerateJSONRequest
+from app.schemas.research import TrendAnalysis
 from tests.llm import (
     KEY,
     MODEL,
@@ -265,6 +266,22 @@ def test_unusable_json_is_an_error_but_still_counted(
             asyncio.run(service.generate_json(PROMPT, SCHEMA))
     assert len(fake.requests) == 1
     assert "LLM usage" in caplog.messages
+
+
+def test_json_that_was_cut_off_is_told_apart(fake: FakeProvider) -> None:
+    fake.text, fake.finish = '{"title": "Lent', "length"
+    with pytest.raises(exceptions.LLMOutputTooLongError):
+        asyncio.run(llm_service(fake.name, fake).generate_json("Hi", SCHEMA))
+
+
+def test_a_schema_from_a_model_has_no_references() -> None:
+    schema = json_schema(TrendAnalysis)
+
+    assert "$ref" not in json.dumps(schema)
+    assert "$defs" not in schema
+    trend = schema["properties"]["trends"]["items"]
+    assert set(trend["required"]) == {"topic", "description", "evidence"}
+    assert trend["additionalProperties"] is False
 
 
 def test_a_schema_cannot_load_other_urls(monkeypatch: pytest.MonkeyPatch) -> None:

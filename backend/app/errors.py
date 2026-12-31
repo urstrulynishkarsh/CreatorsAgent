@@ -14,6 +14,8 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.agents import exceptions as workflow
+from app.analytics import exceptions as analytics
 from app.llm import exceptions as llm
 from app.schemas.errors import ErrorBody, ErrorDetail, ErrorResponse
 
@@ -24,12 +26,32 @@ LLM_ERROR_STATUS: dict[type[llm.LLMError], int] = {
     llm.LLMModelNotAllowedError: 400,
     llm.LLMInvalidRequestError: 400,
     llm.LLMInvalidOutputError: 502,
+    llm.LLMOutputTooLongError: 502,
     llm.LLMNotConfiguredError: 503,
     llm.LLMAccountError: 503,
     llm.LLMModelNotFoundError: 503,
     llm.LLMRateLimitError: 503,
     llm.LLMUnavailableError: 503,
     llm.LLMTimeoutError: 504,
+}
+
+
+# Only where a request uses a platform directly. In a workflow, they end the agent.
+ANALYTICS_ERROR_STATUS: dict[type[analytics.AnalyticsError], int] = {
+    analytics.AccountNotConnectedError: 400,
+    analytics.MissingPermissionError: 400,
+    analytics.NotEligibleError: 400,
+    analytics.AuthorizationExpiredError: 400,
+    analytics.AnalyticsNotConfiguredError: 503,
+    analytics.AnalyticsLimitError: 503,
+    analytics.AnalyticsUnavailableError: 503,
+}
+
+WORKFLOW_ERROR_STATUS: dict[type[workflow.WorkflowError], int] = {
+    workflow.ProfileRequiredError: 404,
+    workflow.WorkflowNotFoundError: 404,
+    workflow.WorkflowConflictError: 409,
+    workflow.WorkflowUnavailableError: 503,
 }
 
 
@@ -104,6 +126,22 @@ async def handle_llm_error(_: Request, error: llm.LLMError) -> JSONResponse:
     return error_response(status, code=body.code, message=body.message)
 
 
+async def handle_workflow_error(
+    _: Request, error: workflow.WorkflowError
+) -> JSONResponse:
+    status = WORKFLOW_ERROR_STATUS.get(type(error), 500)
+    code = HTTPStatus(status).name.lower()
+    return error_response(status, code=code, message=error.message)
+
+
+async def handle_analytics_error(
+    _: Request, error: analytics.AnalyticsError
+) -> JSONResponse:
+    status = ANALYTICS_ERROR_STATUS.get(type(error), 502)
+    code = HTTPStatus(status).name.lower()
+    return error_response(status, code=code, message=error.message)
+
+
 class UnhandledErrorMiddleware:
     """Logs unexpected exceptions and returns a generic 500.
 
@@ -171,4 +209,6 @@ def register_error_handling(app: FastAPI) -> None:
     app.add_exception_handler(OperationalError, handle_database_unavailable)
     app.add_exception_handler(PoolTimeoutError, handle_database_unavailable)
     app.add_exception_handler(llm.LLMError, handle_llm_error)
+    app.add_exception_handler(workflow.WorkflowError, handle_workflow_error)
+    app.add_exception_handler(analytics.AnalyticsError, handle_analytics_error)
     app.add_middleware(UnhandledErrorMiddleware)

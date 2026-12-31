@@ -8,6 +8,24 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+def json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Return a model's JSON Schema without $ref, which not every provider follows.
+
+    The model must not contain itself.
+    """
+    schema = model.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    def resolve(item: Any) -> Any:
+        if isinstance(item, dict):
+            if "$ref" in item:
+                return resolve(definitions[item["$ref"].rpartition("/")[2]])
+            return {key: resolve(child) for key, child in item.items()}
+        return [resolve(child) for child in item] if isinstance(item, list) else item
+
+    return resolve(schema)
+
+
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1)

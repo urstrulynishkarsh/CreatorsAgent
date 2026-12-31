@@ -8,6 +8,8 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.executor import WorkflowExecutor
+from app.analytics.service import AnalyticsService
 from app.config import Settings, get_settings
 from app.llm.services.llm_service import LLMService
 from app.models import User
@@ -39,6 +41,22 @@ def get_llm(request: Request) -> LLMService:
 
 
 LLMDep = Annotated[LLMService, Depends(get_llm)]
+
+
+def get_workflows(request: Request) -> WorkflowExecutor:
+    """Return the instance created at startup in app.main.lifespan."""
+    return request.app.state.workflows
+
+
+WorkflowsDep = Annotated[WorkflowExecutor, Depends(get_workflows)]
+
+
+def get_analytics(request: Request) -> AnalyticsService:
+    """Return the instance created at startup in app.main.lifespan."""
+    return request.app.state.analytics
+
+
+AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 
 
 async def get_session(infrastructure: InfrastructureDep) -> AsyncIterator[AsyncSession]:

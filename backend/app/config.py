@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
+from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -51,7 +52,7 @@ class Settings(BaseSettings):
     postgres_user: str = "creatoros"
     # SecretStr keeps passwords out of logs and reprs.
     postgres_password: SecretStr = SecretStr("")
-    # A Fernet key that encrypts OAuth tokens. Needed only once tokens are stored.
+    # A Fernet key that encrypts OAuth tokens. Needed to connect accounts.
     token_encryption_key: SecretStr = SecretStr("")
     # Signs access tokens. Without it, the authentication endpoints return 503.
     jwt_secret_key: SecretStr = SecretStr("")
@@ -84,11 +85,34 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     ollama_base_url: str = "http://localhost:11434"
 
+    # Research in public sources. The trend research agent needs at least one key.
+    youtube_api_key: SecretStr = SecretStr("")
+    # Set this only after YouTube has accepted the use case. Its policies do not allow
+    # combining data of different channels by default, so without it, staging and
+    # production do no research on YouTube. See the README.
+    youtube_cross_channel_approved: bool = False
+    # YouTube allows at most 30. One day less leaves time for the cleanup.
+    youtube_retention_days: int = Field(default=28, ge=1, le=29)
+    tavily_api_key: SecretStr = SecretStr("")
+
+    # Analytics of accounts that creators connect. Each platform needs its own OAuth
+    # client, and all of them need TOKEN_ENCRYPTION_KEY. See the README.
+    # Where browsers reach this API. The platforms send creators back to it.
+    api_public_url: str = "http://localhost:8000"
+    google_client_id: str = ""
+    google_client_secret: SecretStr = SecretStr("")
+    instagram_client_id: str = ""
+    instagram_client_secret: SecretStr = SecretStr("")
+    # Set this only after accepting YouTube's additional policies for derived metrics.
+    # Without it, staging and production show YouTube's own numbers, but calculate
+    # nothing from them.
+    youtube_derived_metrics_approved: bool = False
+
     @property
     def is_deployed(self) -> bool:
         return self.app_env in ("staging", "production")
 
-    @field_validator("openai_base_url", "ollama_base_url")
+    @field_validator("openai_base_url", "ollama_base_url", "api_public_url")
     @classmethod
     def check_base_url(cls, value: str) -> str:
         url = urlsplit(value)
@@ -103,6 +127,23 @@ class Settings(BaseSettings):
         url = urlsplit(self.openai_base_url)
         if url.scheme != "https" and url.hostname not in LOCAL_HOSTS:
             raise ValueError("OPENAI_BASE_URL must use https, to protect the key")
+        return self
+
+    @field_validator("token_encryption_key")
+    @classmethod
+    def check_token_key(cls, value: SecretStr) -> SecretStr:
+        try:
+            if value.get_secret_value():
+                Fernet(value.get_secret_value())
+        except ValueError:
+            raise ValueError("TOKEN_ENCRYPTION_KEY must be a Fernet key") from None
+        return value
+
+    @model_validator(mode="after")
+    def check_callback_is_encrypted(self) -> Self:
+        is_used = self.google_client_id or self.instagram_client_id
+        if self.is_deployed and is_used and not self.api_public_url.startswith("https:"):
+            raise ValueError("API_PUBLIC_URL must use https in staging and production")
         return self
 
     @model_validator(mode="after")

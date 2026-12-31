@@ -14,6 +14,7 @@ from alembic.config import Config
 from sqlalchemy import pool, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.agents.orchestration.checkpoint import create_checkpoint_tables
 from app.config import Settings, get_settings
 from app.db.engine import create_engine
 from app.logging_config import configure_logging
@@ -53,6 +54,8 @@ async def check_database(settings: Settings) -> None:
 def initialize_database(settings: Settings) -> None:
     asyncio.run(check_database(settings))
     command.upgrade(Config(ALEMBIC_INI), "head")
+    # LangGraph has its own migrations for the tables that hold workflow states.
+    asyncio.run(create_checkpoint_tables(settings))
 
 
 def main() -> int:

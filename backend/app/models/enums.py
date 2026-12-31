@@ -58,6 +58,8 @@ class AssetType(StrEnum):
 class RunStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
+    # Only workflows: paused until the creator decides.
+    AWAITING_APPROVAL = "awaiting_approval"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -90,6 +92,8 @@ class ReportType(StrEnum):
     TREND = "trend"
     COMPETITOR = "competitor"
     AUDIENCE = "audience"
+    # The creator's own numbers, from accounts that they connected.
+    ANALYTICS = "analytics"
     OTHER = "other"
 
 

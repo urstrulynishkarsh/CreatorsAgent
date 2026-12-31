@@ -22,9 +22,11 @@ from app.llm.exceptions import (
     LLMInvalidOutputError,
     LLMModelNotAllowedError,
     LLMNotConfiguredError,
+    LLMOutputTooLongError,
 )
 from app.llm.factory import create_provider
 from app.llm.schemas import (
+    FinishReason,
     LLMRequest,
     LLMResponse,
     Message,
@@ -123,6 +125,8 @@ class LLMService:
                     "error": type(error).__name__,
                 },
             )
+            if response.finish_reason == FinishReason.LENGTH:
+                raise LLMOutputTooLongError from error
             raise LLMInvalidOutputError from error
         return data, response
 

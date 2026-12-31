@@ -28,15 +28,35 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
+class HideCallbackSecrets(logging.Filter):
+    """Removes the query of the addresses to which platforms send creators back.
+
+    It has the code that gives access to an account, and Uvicorn logs whole addresses.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                value.partition("?")[0]
+                if isinstance(value, str) and "/callback?" in value
+                else value
+                for value in record.args
+            )
+        return True
+
+
 def configure_logging(level: str) -> None:
     """Send all logs, including Uvicorn's, to stderr as JSON."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=level, handlers=[handler], force=True)
 
-    # At DEBUG, these write whole requests to the log, including prompts.
+    # At DEBUG, these write whole requests to the log, including prompts. At INFO, the
+    # HTTP client writes addresses, which hold tokens for Instagram.
     for name in ("openai", "google_genai", "httpx2", "httpcore2"):
         logging.getLogger(name).setLevel(logging.WARNING)
+
+    logging.getLogger("uvicorn.access").addFilter(HideCallbackSecrets())
 
     # Uvicorn installs its own plain-text handlers before it imports the app.
     for name in ("uvicorn", "uvicorn.access"):

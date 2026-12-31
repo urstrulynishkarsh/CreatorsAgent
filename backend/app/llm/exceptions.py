@@ -55,6 +55,12 @@ class LLMInvalidOutputError(LLMError):
     message = "The model gave an answer that could not be used."
 
 
+class LLMOutputTooLongError(LLMInvalidOutputError):
+    """LLM_MAX_OUTPUT_TOKENS is too low for this answer, or for the model's thinking."""
+
+    message = "The model's answer was longer than the output limit and was cut off."
+
+
 class LLMTimeoutError(LLMError):
     """Not retried: the time that the caller was willing to wait is over."""
 

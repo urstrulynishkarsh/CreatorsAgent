@@ -7,6 +7,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.orchestration.checkpoint import delete_checkpoints
 from app.models import CreatorProfile
 from app.schemas.creator_input import CreatorProfileWrite
 
@@ -61,6 +62,8 @@ async def delete_profile(session: AsyncSession, user_id: UUID) -> bool:
 
     The user account and the audit log stay. Returns False if there is no profile.
     """
+    # The saved states of workflows have no foreign keys.
+    await delete_checkpoints(session, user_id)
     profile_id = await session.scalar(
         delete(CreatorProfile)
         .where(CreatorProfile.user_id == user_id)

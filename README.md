@@ -2,15 +2,15 @@
 
 An autonomous multimodal multi-agent AI platform for YouTube and Instagram creators, featuring creator memory, trend research, video intelligence, content generation, and feedback-driven optimization.
 
-**Status:** project foundation. The API has health, system, authentication, creator, and language model endpoints, and the frontend is a landing page with placeholder sections. Through the API, users can register, log in, describe themselves in a creator profile, save memories, and generate text with a language model. The rest of the database schema is in place, but no endpoint uses it yet, and there are no agents.
+**Status:** project foundation. The API has health, system, authentication, creator, language model, workflow, research, account, and analytics endpoints, and the frontend is a landing page with placeholder sections. Through the API, users can register, log in, describe themselves in a creator profile, save memories, and generate text with a language model. They can also start workflows of agents. One agent researches trends on YouTube and the web. Another explains how the creator's own videos and posts performed, once they connect an account. The connections to YouTube Analytics and Instagram have only been tested with imitated platforms so far. The rest of the database schema is in place, but nothing uses it yet.
 
 ## Stack
 
 - **Backend:** Python 3.11+, FastAPI, SQLAlchemy, Alembic
 - **Frontend:** React, TypeScript, Vite
 - **Language models:** Google Gemini, OpenAI, or local models with Ollama
+- **Agent orchestration:** LangGraph
 - **Infrastructure:** PostgreSQL with pgvector, Redis, Docker Compose
-- **Planned:** LangGraph for agent orchestration
 
 ## Run everything with Docker
 
@@ -86,7 +86,7 @@ alembic revision --autogenerate -m "describe the change"
 python -m app.db.init
 ```
 
-`alembic downgrade -1` undoes the latest migration. Undoing the first one deletes every table and its data.
+`alembic downgrade -1` undoes the latest migration. Undoing the first one deletes every table and its data, except the saved states of workflows. LangGraph manages those in the separate schema `langgraph`, which `python -m app.db.init` also creates.
 
 OAuth tokens are encrypted with `TOKEN_ENCRYPTION_KEY`, which can stay empty until social accounts are connected. `.env.example` shows how to generate it. If it is lost, stored tokens cannot be recovered.
 
@@ -329,19 +329,299 @@ LLM_PRICING={"model-name": {"input": 0, "output": 0}}
 - Clients can only use the models you allow, because prices differ widely.
 - When a provider fails, clients get a general message. The log has the status and error code.
 
+## Agent workflows
+
+`backend/app/agents/` runs agents in a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) workflow. There are an example that returns the request, with the task type `echo`, and the [trend research](#trend-research) agent.
+
+All endpoints need `Authorization: Bearer <access token>` and a creator profile. Each user can start 10 workflows a minute and 200 a day. A workflow of another user gives 404, exactly like one that does not exist.
+
+| Endpoint under `/api/v1/workflows` | What it does |
+| --- | --- |
+| `POST` | Starts a workflow and returns 202 at once. It runs in the background |
+| `GET /{workflow_id}` | Returns the status, results, errors, and what needs approval |
+| `GET /{workflow_id}/history` | Returns the steps so far, oldest first |
+| `POST /{workflow_id}/resume` | Approves or rejects the next agent, and returns 202 at once |
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workflows \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"user_request": "Lentil soup", "task_type": "echo"}'
+```
+
+Then ask for the `workflow_id` until the status is not `running` any more. It becomes `succeeded`, `failed`, `cancelled` (rejected), or `awaiting_approval`. In the last case, answer with the `approval_id` from `approval_request`:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workflows/$WORKFLOW_ID/resume \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"approval_id": "<from approval_request>", "approved": true, "comment": "Keep it short"}'
+```
+
+A decision that was already made, or that is about an earlier request, gets 409 and changes nothing.
+
+### How a workflow runs
+
+```
+plan -> select_agent -> [wait_for_approval] -> run_agent -> next step ... -> finish
+                                                 |    ^
+                                                 v    |
+                                              handle_error
+```
+
+- **Plan:** a list of tasks. For now it is always the one task that was asked for; a planner with several steps can be passed to `WorkflowExecutor`. Each agent gets the results of the earlier ones.
+- **Agents:** the graph takes them from a registry, so adding one does not change it.
+- **Approval:** an agent with `requires_approval` waits until the creator agrees. A rejection ends the workflow.
+- **Errors:** temporary ones are retried up to the agent's `max_retries`, with a growing delay.
+- **Records:** the workflow and each attempt of an agent are rows in `agent_runs`, and the steps are in `agent_events`.
+
+### Recovery after a crash
+
+The state is saved in PostgreSQL after every step, and a workflow that lost its worker continues by itself:
+
+- A worker holds a lease of 90 seconds on each workflow it runs, and renews it every 20. Times are measured by the database, so the clocks of the machines do not matter.
+- Every worker looks for expired leases every 30 seconds. So a workflow continues within about two minutes after a crash, and within 30 seconds after an orderly shutdown, which gives the leases back.
+- Only one worker can take a lease. One that cannot renew its lease stops its agent before it expires. One that wakes up too late, such as a suspended machine, can no longer save anything.
+- Finished steps do not run again. The step that was cut off does, and this counts as one of the agent's attempts. When none are left, the workflow fails.
+
+**Resuming a workflow is not the same as repeating what an agent did in the outside world.** Within our database, a step is either finished or not. But if an agent was cut off while it published a video, nobody here can know whether the video is online. Resuming is always safe for the workflow, while running that agent again could publish twice. Therefore:
+
+- After an interruption, an agent with `requires_approval` does not simply run again. The creator is asked once more, with `may_have_run` set to true, and should check first.
+- An agent that changes something elsewhere must send its `task_id` as an idempotency key, or use it to look up whether the change was made. It stays the same in every attempt. Only this can fully rule out a repetition, for example when a suspended machine wakes up in the middle of a request.
+
+### Adding an agent
+
+Register it in `create_registry` in `backend/app/main.py`:
+
+```python
+class TitleAgent(BaseAgent):
+    agent_name = "title_writer"
+    description = "Suggests a title."
+    capabilities = frozenset({"writing"})
+    task_types = frozenset({"title"})
+
+    async def execute(self, task: AgentTask, context: AgentContext) -> AgentResult:
+        response = await context.services.llm.generate_text(
+            task.user_request, user_id=context.user_id
+        )
+        context.record_llm_call(task.user_request, response)
+        return AgentResult(output={"title": response.text})
+```
+
+## Trend research
+
+The agent `trend_research` finds out what is popular in the creator's niche, what competitors publish, and which videos the creator could make. It uses the creator's profile and their 30 most recent active memories.
+
+### Setup
+
+| Variable in `.env` | Needed for |
+| --- | --- |
+| `JWT_SECRET_KEY` | Logging in, without which no workflow can be started. See [Authentication](#authentication) |
+| `LLM_PROVIDER`, `LLM_MODEL`, and the provider's key | Every run. See [Language models](#language-models) |
+| `LLM_MAX_OUTPUT_TOKENS` | Set it to 8192. A full report needs 2000 to 2500 tokens in English and more in other languages, and models that think first need room for that too. The default of 2048 can cut it off, which ends the workflow with an error |
+| `YOUTUBE_API_KEY` | Research on YouTube. Enable the YouTube Data API v3 in the [Google Cloud console](https://console.cloud.google.com/), create a key, and restrict it to that API |
+| `YOUTUBE_CROSS_CHANNEL_APPROVED` | Research on YouTube in staging and production. Read [YouTube's rules](#youtubes-rules) first |
+| `YOUTUBE_RETENTION_DAYS` | Optional. When YouTube's data is removed from reports: 28 by default, and at most 29 |
+| `TAVILY_API_KEY` | Research on the web, with a key from [Tavily](https://app.tavily.com) |
+
+At least one of the two research keys is needed. If one is missing or its service fails, the report uses the other, and says so in `limitations`. Nothing is made up instead.
+
+With Ollama, the prompt is about 12,000 tokens, so set `OLLAMA_CONTEXT_LENGTH` to 32768, or it can be cut off without an error. Local models may also need more than the 60 seconds of `LLM_TIMEOUT_SECONDS`. The whole agent has 300.
+
+### Use
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workflows \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"user_request": "Which AI tools should I cover next?", "task_type": "trend_research"}'
+```
+
+When the workflow has succeeded, `final_result` has:
+
+- `summary`, `trends`, `formats`, `competitor_patterns`, `ideas`, and `audience_signals`. Each finding names its `evidence`, such as `["s3", "s8"]`.
+- `suggested_keywords`: suggestions of the model, **without evidence**.
+- `limitations`: which sources were missing, and how many findings were left out.
+- `report_id`, for the sources behind the labels:
+
+```bash
+curl http://localhost:8000/api/v1/research/reports/$REPORT_ID -H "Authorization: Bearer $TOKEN"
+```
+
+Each source has its `url`, `title`, and `retrieved_at`. Videos also have `statistics`, exactly as YouTube gave them at that time. Pages have a `domain` and a `snippet`, and their `published_at` is Tavily's estimate. A source of YouTube whose time is over has only `"expired": true`.
+
+### How it works
+
+1. The model chooses up to 3 searches.
+2. YouTube returns up to 10 videos of the last 30 days for each, and the latest 5 videos of up to 5 competitors from the profile. Competitors can be handles or YouTube URLs with `/@name`, `/channel/`, or `/user/`. Plain handles are skipped if the profile lists `primary_platforms` without YouTube, because the same handle can belong to someone else there. The result lists who was not found.
+3. Tavily returns up to 5 web pages for each search. Pages of YouTube are left out.
+4. The model describes what it sees. A finding is dropped if it names no source that was really found, repeats a source's whole title or exact counts, or contains a link.
+
+What to keep in mind:
+
+- **Evidence means that the source exists, not that it proves the finding.** The model can misread a source. Check before you rely on it.
+- The model sees titles, tags, snippets, lengths, dates, and counts, but neither the videos nor whole pages.
+- By default, YouTube allows 100 searches a day for the whole project, not for each creator. One run uses up to 3, so each creator can do 5 runs a day. Repeated attempts count too.
+- The searches go to YouTube and Tavily. [Tavily's terms](https://www.tavily.com/terms) allow it to train models with them. The model is told to leave out private details, but this is not checked.
+
+### Comparing with and without memory
+
+Add `"agent_name": "trend_research_without_memory"` to the request. The two agents share all code, instructions, limits, and the form of the result. The only difference is that this one does not read memories, and tests compare every request that they send. Whether memories make the result better is an open question ([RQ2](research/research_questions.md)): no experiment has been run.
+
+For an experiment, keep `LLM_MODEL` and the other settings fixed, and start both at nearly the same time, since YouTube and the web change. The searches can differ, because memories influence them. That is part of the effect being measured. `agent_runs` records the model, instructions, tokens, cost, and times of each attempt.
+
+### YouTube's rules
+
+This is a reading of the [developer policies](https://developers.google.com/youtube/terms/developer-policies) of 2026-11-06, not legal advice, and **not a statement that CreatorOS complies**. Read them yourself before offering this to others.
+
+| The policies say | State |
+| --- | --- |
+| Data of different content owners must not be combined ("Data Aggregation") | **Open.** This agent looks at many channels at once. [Additional policies](https://developers.google.com/youtube/terms/derived-metrics-policy) allow some analysis like this, such as categorizing content, but only for those who applied and were accepted. Until you set `YOUTUBE_CROSS_CHANNEL_APPROVED=true`, staging and production do not use YouTube. Development does, for your own tests, and the policies apply there too |
+| Public data must be deleted or refreshed within 30 days | It is only in the `sources` of the report, and is removed after `YOUTUBE_RETENTION_DAYS` while the backend runs. Until then it is also in your database backups. The report's own text stays: whole titles and exact counts are filtered out of it, but a paraphrase or a rounded number is not |
+| No metrics may be calculated from the data | None are. Counts are passed on as they are |
+| No data may be obtained by scraping | Only the official API is used, and web search leaves out YouTube |
+| Users must accept a privacy policy with certain contents, and terms that link to YouTube's | **Missing** |
+| YouTube must be shown as the source of its content, following its branding guidelines | **Missing**, as there is no page for reports yet. Each source has its `provider` |
+
+To apply, fill in the [Audit and Quota Extension form](https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits), with the use case "Analytics & Reporting". Describe that a language model reads the data. The policies do not mention this case, so ask whether it is accepted. The same form is the way to more than 100 searches a day.
+
+### Adding a source
+
+Subclass `ResearchProvider` in `backend/app/research/providers/`, and add it to `create_providers` in `backend/app/research/service.py`. The agent does not change. Check the service's terms first: reports store what it returns, which for example the standard terms of the Brave Search API forbid.
+
+## Analytics
+
+The agent `analytics` explains how the creator's own videos and posts performed, and what to improve. Creators first connect their YouTube channel or their professional Instagram account.
+
+**No real account has been connected yet.** The tests imitate both platforms. Against the real ones, only requests with invalid credentials were made, to see that refusals are understood. Expect that details need fixing with the first real account, above all for Instagram, whose documentation contradicts itself in places.
+
+### Setup
+
+Besides `JWT_SECRET_KEY` and a language model, as for [trend research](#trend-research), set:
+
+| Variable in `.env` | What it is |
+| --- | --- |
+| `TOKEN_ENCRYPTION_KEY` | Encrypts the platforms' tokens in the database. `.env.example` has the command that creates one. If you lose or change it, everyone has to connect their accounts again |
+| `API_PUBLIC_URL` | Where browsers reach this API, `http://localhost:8000` by default. It must use HTTPS in staging and production |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | For YouTube |
+| `INSTAGRAM_CLIENT_ID`, `INSTAGRAM_CLIENT_SECRET` | For Instagram |
+| `YOUTUBE_DERIVED_METRICS_APPROVED` | Read [Rules for connected accounts](#rules-for-connected-accounts) first |
+
+One platform is enough. Then run `python -m app.db.init` once, because this feature has a migration, and restart the backend.
+
+**YouTube**, in the [Google Cloud console](https://console.cloud.google.com/):
+
+1. Enable the **YouTube Analytics API** and the **YouTube Data API v3**.
+2. Set up the OAuth consent screen with these two scopes, and add yourself as a test user:
+
+   | Scope | Used for |
+   | --- | --- |
+   | `https://www.googleapis.com/auth/yt-analytics.readonly` | The numbers. Revenue has a scope of its own, which is not requested |
+   | `https://www.googleapis.com/auth/youtube.readonly` | Which channel it is, and the titles of its videos |
+
+3. Create an OAuth client of the type "Web application", with the redirect URI `<API_PUBLIC_URL>/api/v1/accounts/youtube/callback`.
+
+While the consent screen is in the state "Testing", only test users can connect, and Google ends their access after 7 days. Anyone else needs Google's verification of the app.
+
+**Instagram**, in the [Meta app dashboard](https://developers.facebook.com/apps/):
+
+1. Create an app of the type "Business", and add Instagram with **Instagram Login**. No Facebook Page is needed.
+2. Copy the ID and secret of the **Instagram** app, not those of the Meta app.
+3. Register the redirect URI `<API_PUBLIC_URL>/api/v1/accounts/instagram/callback`. Meta may insist on HTTPS, for which a tunnel to your machine can help.
+4. The permissions are `instagram_business_basic` and `instagram_business_manage_insights`. For accounts that you own or manage and have added to the app, Standard Access is enough. All others need Advanced Access, with App Review and Business Verification.
+
+Only professional accounts, business or creator, have insights.
+
+### Connecting an account
+
+| Endpoint under `/api/v1/accounts` | What it does |
+| --- | --- |
+| `POST /{platform}/connect` | With `{"agree_to_analysis": true}`, returns the `authorization_url` where the creator gives access. `platform` is `youtube` or `instagram` |
+| `GET /{platform}/callback` | Where the platform sends the browser back. It stores the account |
+| `GET` | Lists the connected accounts. With the status `expired`, the creator has to connect again |
+| `DELETE /{account_id}` | Deletes the account, its tokens, its imported content and metrics, and its data in reports. Google then also ends the access. For Instagram, the creator has to do that in the app's settings, which `"access_revoked": false` tells |
+
+Both steps must happen in the same browser, because a cookie proves that nobody else finishes the connection. There is no page for this in the frontend yet. Until then, use `http://localhost:8000/docs`: log in, authorize with the token, call `connect` there, and open the returned address in the same browser. With `API_PUBLIC_URL` on another host, open `/docs` on that host. From a frontend, send the request with `credentials: "include"`.
+
+Deleting a profile deletes the same data, but does not end the access on the platforms. Disconnect the accounts first.
+
+### Use
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workflows \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"user_request": "Which topics worked best last month?", "task_type": "analytics"}'
+```
+
+The period comes from the request: 28 days unless it says otherwise, and at most a year. It is compared with the equally long time before. When the workflow has succeeded, `final_result` has:
+
+- `summary`, `patterns`, and `recommendations`, written by the model, each with its `evidence`, such as `["d7"]`.
+- `topics` and `rankings`, calculated by the application.
+- `limitations`, and `open_questions` that the data cannot answer.
+- `report_id`, for the numbers behind the labels:
+
+```bash
+curl http://localhost:8000/api/v1/analytics/reports/$REPORT_ID -H "Authorization: Bearer $TOKEN"
+```
+
+In `data`, `raw` holds what the platform reported and `calculated` what CreatorOS calculated from it. `metrics` and `calculations` in the same answer explain every name. A value that the platform did not report is missing, and never zero.
+
+Each creator can do 20 runs a day. To compare with and without memory, use the task type `analytics_without_memory`, or add `"agent_name": "analytics_without_memory"` to the request. Both get the same data and instructions, and only the last of the three model calls sees memories. No experiment has been run.
+
+### How the numbers are made
+
+| | YouTube | Instagram |
+| --- | --- | --- |
+| Source | YouTube Analytics API v2, never the public counts | Instagram API with Instagram Login, v27.0 |
+| Covers | The channel, the latest 40 videos, and the 20 with the most views in the period | The latest 40 posts of both periods |
+| Values | For each period, and in total | **Only totals** since a post was published |
+| Metrics | Views, engaged views, minutes watched, average view duration and percentage, likes, comments, shares, subscribers gained and lost | Reach, views, likes, comments, shares, saves, total interactions, as far as a post type has them |
+| Ranked by | Engaged views | Reach |
+| Engagement rate | 100 × (likes + comments + shares) ÷ **engaged views** | 100 × (likes + comments + shares + saves) ÷ **reach** |
+| Delay | Up to 3 days | Up to 2 days |
+
+- The two engagement rates are different things. Accounts are analyzed separately, and statements that compare them are dropped.
+- YouTube changed what a view is, for Shorts in 2025 and for all videos in 2026. If the time includes such a change, views and minutes watched are not compared. Engaged views kept their meaning.
+- The rate of a group is that of all its content together. A missing part or a denominator of zero means that there is no rate, and an increase from zero has no percentage.
+- Rankings leave out content that is less than 7 days old. "Declining" are videos that were public during both whole periods.
+- For Instagram, the change over time comes from comparing with the last stored measurement, so it needs more than one analysis.
+
+The model never writes numbers. Texts are dropped if they contain any, other than small ones in advice or those from the request or a title. The same goes for whole titles, links, and texts without evidence. What this cannot catch: numbers in words, such as "twice as many", and wrong conclusions from real data.
+
+### Rules for connected accounts
+
+This is a reading of YouTube's [developer policies](https://developers.google.com/youtube/terms/developer-policies), not legal advice, and **not a statement that CreatorOS complies**. Meta's platform terms have not been checked in the same way: do that before you connect accounts of others.
+
+| The policies say | State |
+| --- | --- |
+| Metrics may be calculated from YouTube's data only after accepting [additional policies](https://developers.google.com/youtube/terms/derived-metrics-policy) | **Open.** Rates, averages, and changes are such metrics. Until you set `YOUTUBE_DERIVED_METRICS_APPROVED=true`, staging and production leave them out, and only sort the videos. Development calculates them for your own tests, and the policies apply there too |
+| Every 30 days, check that the authorization is still valid and that videos still exist | Done after 24 days without an analysis. What cannot be confirmed is deleted after 28 days. This needs a running backend |
+| After a creator removes the access, delete the data | At once with `DELETE`. If the creator removes it in their Google account, only the next analysis or check notices, and the data is deleted 28 days after the last confirmed access |
+| Titles and similar data must be refreshed or deleted within 30 days | Reports lose YouTube's data after `YOUTUBE_RETENTION_DAYS`. Backups are your responsibility |
+| Users must accept a privacy policy that explains how to remove the access in the [Google security settings](https://security.google.com/settings/security/permissions) | **Missing** |
+
+The configured language model receives the numbers and the titles. Unless it runs locally, they go to its provider, which the creator should know before they agree.
+
+### Not included
+
+Revenue, demographics, traffic sources, live streams as a type of their own, Instagram stories, and Instagram's insights about whole accounts. Reach and Instagram's total interactions are only in reports, since `content_metrics` has no column for them. Instagram's average watch time is left out because its unit is not documented.
+
 ## Checks
 
 ```bash
 # From backend/, with the virtual environment active
 python -m pytest
 
-# Also test the migrations, login, profiles, and memories against the PostgreSQL
+# Also test the migrations, login, profiles, memories, workflows, research, and analytics against the PostgreSQL
 # server in .env. This creates temporary databases and never touches the existing one
 RUN_POSTGRES_TESTS=1 python -m pytest
 
 # Send a few short prompts to the provider in .env, which may cost money.
 # All other tests imitate the providers
 RUN_LLM_TESTS=1 python -m pytest tests/test_llm_live.py
+
+# Send one search to YouTube with the key in .env
+RUN_YOUTUBE_TESTS=1 python -m pytest tests/test_youtube_live.py
+
+# Send one search to Tavily with the key in .env
+RUN_WEB_TESTS=1 python -m pytest tests/test_web_live.py
 
 # From frontend/: type-check and production build
 npm run build
